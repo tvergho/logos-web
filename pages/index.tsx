@@ -11,14 +11,16 @@ const IndexPage = () => {
   const router = useRouter();
 
   useEffect(() => {
-    mixpanel.track('Page View', {
-      page: 'Home',
-    });
+    if (process.env.NEXT_PUBLIC_MIXPANEL_KEY) {
+      mixpanel.track('Page View', {
+        page: 'Home',
+      });
+    }
   }, []);
 
   const search = () => {
     if (query.trim().length > 0) {
-      router.push(`/query?search=${encodeURI(query)}`);
+      router.push({ pathname: '/query', query: { search: encodeURI(query.trim()) } });
     }
   };
 

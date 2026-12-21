@@ -286,3 +286,119 @@
     margin-top: 80px;
   }
 }
+.event-scope {
+  display: inline-flex;
+  flex-direction: row;
+  margin: 0 0 10px 0;
+  border: 1px solid $dark-green;
+  border-radius: 5px;
+  overflow: hidden;
+}
+
+.event-option {
+  padding: 4px 12px;
+  font-family: inherit;
+  font-size: 14px;
+  background-color: white;
+  color: $dark-green;
+  border: 0;
+  border-left: 1px solid $dark-green;
+  cursor: pointer;
+  transition: all 0.3s;
+
+  &:first-child {
+    border-left: 0;
+  }
+  &:hover {
+    opacity: 0.7;
+  }
+  &:disabled {
+    cursor: default;
+    opacity: 0.5;
+  }
+}
+
+.event-option-active {
+  background-color: $dark-green;
+  color: white;
+  font-weight: 700;
+}
+
+.badge {
+  display: inline-block;
+  padding: 0 6px;
+  margin-bottom: 4px;
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  border: 1px solid $dark-green;
+}
+
+.badge-policy {
+  color: $dark-green;
+  background-color: white;
+}
+
+.badge-ld {
+  color: white;
+  background-color: $dark-green;
+}
+
+.notice {
+  font-size: 14px;
+  color: rgba(0,0,0,0.7);
+  margin: 0 0 10px 0;
+
+  button {
+    margin-left: 8px;
+    background: 0;
+    border: 0;
+    padding: 0;
+    color: $dark-green;
+    font-family: inherit;
+    font-size: 14px;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+}
+
+@media screen and (max-width: 600px) {
+  .event-scope {
+    display: flex;
+    width: 100%;
+  }
+  .event-option {
+    flex: 1;
+    padding: 8px 4px;
+  }
+}
+
+@media screen and (max-width: 600px) {
+  .input-container {
+    width: 100%;
+    > div:first-child { display: flex; }
+  }
+  .search { min-width: 0; flex: 1; }
+  .button { width: 76px; }
+  .filter-prompt { right: 14px; }
+  .filters {
+    position: fixed;
+    max-height: 60dvh;
+    overflow: auto !important;
+    justify-content: flex-start;
+    padding: 0;
+  }
+  .event-scope { flex-shrink: 0; }
+  .results, .card {
+    width: 100%;
+    flex: 1;
+    min-height: 0;
+    margin: 0;
+    padding-bottom: 8px;
+    overflow-wrap: anywhere;
+  }
+  .result { margin-left: 0; }
+  .card:empty { display: none; }
+  .card:not(:empty) { padding-top: 10px; border-top: 1px solid $dark-green; }
+}

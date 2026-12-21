@@ -1,0 +1,222 @@
+// Deterministic, offline tests for the LD event-scope rollout. Synthetic data only; axios is stubbed.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const path = require('node:path');
+const ts = require('typescript');
+
+const load = (file, requireMap = {}, env = {}) => {
+  const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019 } }).outputText;
+  const module = { exports: {} };
+  const context = { module, exports: module.exports, process: { env }, require: (name) => { if (name in requireMap) return requireMap[name]; throw new Error(`unexpected require ${name}`); } };
+  vm.runInNewContext(code, context);
+  return module.exports;
+};
+
+const E = load('lib/eventScope.ts');
+const uuid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+let passed = 0;
+const test = (name, fn) => { fn(); passed += 1; };
+const plain = (v) => JSON.parse(JSON.stringify(v));
+
+test('event param parsing defaults to policy', () => {
+  assert.equal(E.parseEventParam(undefined), 'policy');
+  assert.equal(E.parseEventParam(''), 'policy');
+  assert.equal(E.parseEventParam('bogus'), 'policy');
+  assert.equal(E.parseEventParam('LD'), 'ld');
+  assert.equal(E.parseEventParam(['all', 'ld']), 'all');
+  assert.equal(E.parseEventParam('policy'), 'policy');
+});
+
+test('build flag requires the literal string true', () => {
+  assert.equal(E.isLdBuildEnabled('true'), true);
+  ['TRUE', '1', 'yes', '', undefined].forEach((v) => assert.equal(E.isLdBuildEnabled(v), false));
+});
+
+test('server flag requires literal true', () => {
+  assert.equal(E.serverLdFlag({ ld_enabled: true }), true);
+  [{ ld_enabled: 'true' }, { ld_enabled: 1 }, {}, null, undefined].forEach((v) => assert.equal(E.serverLdFlag(v), false));
+});
+
+test('gate and scope decisions fail closed', () => {
+  assert.equal(E.ldGate(false, true), 'disabled');
+  assert.equal(E.ldGate(true, undefined), 'pending');
+  assert.equal(E.ldGate(true, false), 'disabled');
+  assert.equal(E.ldGate(true, true), 'enabled');
+  assert.deepEqual(plain(E.decideScope('policy', 'disabled')), { action: 'request', scope: 'policy' });
+  assert.deepEqual(plain(E.decideScope('policy', 'pending')), { action: 'request', scope: 'policy' });
+  assert.deepEqual(plain(E.decideScope('ld', 'disabled')), { action: 'blocked', requested: 'ld' });
+  assert.deepEqual(plain(E.decideScope('all', 'disabled')), { action: 'blocked', requested: 'all' });
+  assert.deepEqual(plain(E.decideScope('ld', 'pending')), { action: 'wait' });
+  assert.deepEqual(plain(E.decideScope('all', 'enabled')), { action: 'request', scope: 'all' });
+});
+
+test('API URLs encode every value', () => {
+  const url = E.buildApiUrl('http://x', '/query', { search: 'a&b=c #d+e%f é', cursor: 0, exclude_schools: 'A & M,B/C', skip: undefined });
+  assert.equal(url, 'http://x/query?search=a%26b%3Dc%20%23d%2Be%25f%20%C3%A9&cursor=0&exclude_schools=A%20%26%20M%2CB%2FC');
+  const parsed = new URL(url);
+  assert.equal(parsed.searchParams.get('search'), 'a&b=c #d+e%f é');
+  assert.equal(E.buildApiUrl('http://x', '/query', { search: '', cursor: 0 }), 'http://x/query?search=&cursor=0');
+});
+
+test('safeDecode tolerates stray percent signs', () => {
+  assert.equal(E.safeDecode('foo%20bar'), 'foo bar');
+  assert.equal(E.safeDecode('100%'), '100%');
+  assert.equal(E.safeDecode(encodeURI('100% a&b')), '100% a&b');
+});
+
+test('URL merging canonicalises policy and resets', () => {
+  const current = { search: 'x', event: 'ld', exclude_division: 'ndtceda', junk: 'z' };
+  assert.deepEqual(plain(E.mergeUrlParams(current, {})), { search: 'x', event: 'ld', exclude_division: 'ndtceda' });
+  assert.deepEqual(plain(E.mergeUrlParams(current, {}, ['event'])), { search: 'x', exclude_division: 'ndtceda' });
+  assert.deepEqual(plain(E.mergeUrlParams(current, { event: 'policy' })), { search: 'x', exclude_division: 'ndtceda' });
+  assert.deepEqual(plain(E.mergeUrlParams({ search: 'x', event: 'nonsense' }, {})), { search: 'x' });
+  assert.deepEqual(plain(E.mergeUrlParams({ search: 'x' }, { event: 'all', search: 'y' })), { search: 'y', event: 'all' });
+});
+
+test('filter params name the event and convert dates', () => {
+  const p = E.buildFilterParams({ search: 'ignored', start_date: '2025-01-02', end_date: 'not a date', exclude_division: 'hspolicy', exclude_sides: 'Aff' }, 'all');
+  assert.deepEqual(plain(p), { event: 'all', start_date: 1735776000, exclude_sides: 'Aff', exclude_division: 'hspolicy' });
+  assert.deepEqual(plain(E.buildFilterParams({}, 'policy')), { event: 'policy' });
+  assert.notEqual(E.scopeKey(E.buildFilterParams({}, 'ld')), E.scopeKey(E.buildFilterParams({}, 'all')));
+  assert.equal(E.scopeKey({ b: 1, a: 2 }), E.scopeKey({ a: 2, b: 1 }));
+});
+
+const policy = (n, extra = {}) => ({ id: `p${n}`, occurrence_id: uuid(n), event: 'policy', division: 'hspolicy', tag: `Tag ${n}`, cite: `Cite 2025 ${n}`, download_url: `https://example.invalid/p${n}.docx`, ...extra });
+const ld = (n, extra = {}) => ({ id: `l${n}`, occurrence_id: uuid(1000 + n), event: 'ld', division: 'hsld', year: '26', tag: `LD tag ${n}`, cite: `LD cite 2025 ${n}`, download_url: `https://example.invalid/l${n}.docx`, s3_url: 's3://x', ...extra });
+
+test('normalisation keeps only in-scope, consistent results', () => {
+  const raw = [policy(1), ld(1), policy(2, { division: 'ndtceda' })];
+  assert.deepEqual(plain(E.normalizeResults(raw, 'policy', {}).results.map((r) => r.id)), ['p1', 'p2']);
+  assert.deepEqual(plain(E.normalizeResults(raw, 'ld', {}).results.map((r) => r.id)), ['l1']);
+  assert.deepEqual(plain(E.normalizeResults(raw, 'all', {}).results.map((r) => r.id)), ['p1', 'l1', 'p2']);
+  // old server without event field: policy-only scope accepts, LD/All reject
+  const legacy = [{ id: 'old1', tag: 't', cite: 'c 2020', division: 'ndtceda' }];
+  assert.equal(E.normalizeResults(legacy, 'policy', {}).results[0].event, 'policy');
+  assert.equal(E.normalizeResults(legacy, 'ld', {}).results.length, 0);
+  assert.equal(E.normalizeResults(legacy, 'all', {}).results.length, 0);
+  // event/division disagreement is rejected
+  assert.equal(E.normalizeResults([ld(2, { division: 'hspolicy' })], 'all', {}).results.length, 0);
+  assert.equal(E.normalizeResults([policy(3, { division: 'hsld' })], 'all', {}).results.length, 0);
+  assert.equal(E.normalizeResults([{ ...policy(4), event: undefined, division: 'hsld' }], 'policy', {}).results.length, 0);
+  assert.equal(E.normalizeResults([ld(6, { year: '25' }), ld(7, { division: undefined })], 'all', {}).results.length, 0);
+  // LD requires a valid occurrence id
+  assert.equal(E.normalizeResults([ld(3, { occurrence_id: undefined })], 'ld', {}).results.length, 0);
+  assert.equal(E.normalizeResults([ld(4, { occurrence_id: 'not-a-uuid' })], 'ld', {}).results.length, 0);
+  assert.equal(E.normalizeResults(null, 'ld', {}).results.length, 0);
+  assert.equal(E.normalizeResults([null, { id: 3 }], 'policy', {}).dropped, 2);
+});
+
+test('LD results never carry download or source links', () => {
+  const [r] = E.normalizeResults([ld(1)], 'ld', {}).results;
+  assert.equal(r.download_url, undefined);
+  assert.equal(r.s3_url, undefined);
+  const [p] = E.normalizeResults([policy(1)], 'policy', {}).results;
+  assert.equal(p.download_url, 'https://example.invalid/p1.docx');
+});
+
+test('division exclusion: hspolicy excludes hsld, ndtceda excludes college only', () => {
+  const raw = [policy(1), policy(2, { division: 'ndtceda' }), ld(1)];
+  assert.deepEqual(plain(E.normalizeResults(raw, 'all', { exclude_division: 'hspolicy' }).results.map((r) => r.id)), ['p2']);
+  assert.deepEqual(plain(E.normalizeResults(raw, 'all', { exclude_division: 'ndtceda' }).results.map((r) => r.id)), ['p1', 'l1']);
+  assert.deepEqual(plain(E.normalizeResults(raw, 'ld', { exclude_division: 'hspolicy,ndtceda' }).results.map((r) => r.id)), []);
+});
+
+test('card keys include scope, event and occurrence', () => {
+  const a = { id: 'x', event: 'policy', occurrence_id: uuid(1) };
+  const b = { id: 'x', event: 'ld', occurrence_id: uuid(1) };
+  const c = { id: 'x', event: 'policy', occurrence_id: uuid(2) };
+  const keys = new Set([E.cardKey('s1', a), E.cardKey('s1', b), E.cardKey('s1', c), E.cardKey('s2', a)]);
+  assert.equal(keys.size, 4);
+});
+
+test('card params mirror filters and pin the result event', () => {
+  const filters = E.buildFilterParams({ exclude_division: 'ndtceda', exclude_years: '18' }, 'all');
+  const params = E.buildCardParams({ id: 'l1', event: 'ld', occurrence_id: uuid(7) }, filters);
+  assert.deepEqual(plain(params), { event: 'ld', exclude_division: 'ndtceda', exclude_years: '18', id: 'l1', occurrence_id: uuid(7) });
+  const url = E.buildApiUrl('http://x', '/card', params);
+  assert.match(url, /^http:\/\/x\/card\?event=ld&exclude_division=ndtceda&exclude_years=18&id=l1&occurrence_id=/);
+  assert.equal('occurrence_id' in E.buildCardParams({ id: 'p', event: 'policy' }, { event: 'policy' }), false);
+});
+
+test('card validation rejects wrong-event and wrong-occurrence cards', () => {
+  const ldResult = { id: 'l1', event: 'ld', occurrence_id: uuid(1) };
+  const good = { id: 'l1', event: 'ld', occurrence_id: uuid(1), division: 'hsld', year: '26', body: ['b'], download_url: 'u', s3_url: 's' };
+  const v = E.validateCard(good, ldResult);
+  assert.equal(v.event, 'ld');
+  assert.equal(v.download_url, undefined);
+  assert.equal(v.s3_url, undefined);
+  assert.equal(E.validateCard({ ...good, event: 'policy' }, ldResult), undefined);
+  assert.equal(E.validateCard({ ...good, event: undefined }, ldResult), undefined);
+  assert.equal(E.validateCard({ ...good, occurrence_id: uuid(2) }, ldResult), undefined);
+  assert.equal(E.validateCard({ ...good, id: 'other' }, ldResult), undefined);
+  assert.equal(E.validateCard({ ...good, division: 'hspolicy' }, ldResult), undefined);
+  assert.equal(E.validateCard({ ...good, body: undefined }, ldResult), undefined);
+  const pResult = { id: 'p1', event: 'policy' };
+  assert.ok(E.validateCard({ id: 'p1', body: [] }, pResult)); // legacy card
+  assert.equal(E.validateCard({ id: 'p1', body: [], event: 'ld' }, pResult), undefined);
+  assert.equal(E.validateCard({ id: 'p1', body: [], division: 'hsld' }, pResult), undefined);
+  assert.equal(E.validateCard({ id: 'p1', body: [] }, pResult).download_url, undefined);
+  assert.equal(E.validateCard({ id: 'p1', body: [], download_url: 'u' }, pResult).download_url, 'u');
+});
+
+test('duplicate merging never crosses events', () => {
+  const same = () => 1;
+  const results = E.normalizeResults([policy(1, { tag: 'T', cite: 'C 2020' }), ld(1, { tag: 'T', cite: 'C 2020' }), policy(2, { tag: 'T', cite: 'C 2020' })], 'all', {}).results;
+  const merged = E.mergeDuplicateResults(results, same);
+  assert.deepEqual(plain(merged.map((r) => r.id)), ['p1', 'l1']);
+  assert.deepEqual(plain(merged[0].download_url), ['https://example.invalid/p1.docx', 'https://example.invalid/p2.docx']);
+  assert.equal(merged[1].download_url, undefined);
+  const lds = E.normalizeResults([ld(1), ld(2)], 'ld', {}).results;
+  const mergedLd = E.mergeDuplicateResults(lds, same);
+  assert.equal(mergedLd.length, 1);
+  assert.equal(mergedLd[0].download_url, undefined);
+  assert.equal(E.mergeDuplicateResults(results, () => 0).length, 3);
+});
+
+test('paging appends without repeats', () => {
+  const page1 = E.normalizeResults([policy(1), policy(2)], 'policy', {}).results;
+  const page2 = E.normalizeResults([policy(2), policy(3), policy(3)], 'policy', {}).results;
+  assert.deepEqual(plain(E.appendPage(page1, page2).map((r) => r.id)), ['p1', 'p2', 'p3']);
+  // same id with a different occurrence is a different row
+  const page3 = E.normalizeResults([policy(1, { occurrence_id: uuid(99) })], 'policy', {}).results;
+  assert.equal(E.appendPage(page1, page3).length, 3);
+});
+
+test('analytics only sees policy searches, without event', () => {
+  assert.deepEqual(plain(E.analyticsProps({ search: 'x' })), { search: 'x' });
+  assert.equal(E.analyticsProps({ search: 'x', event: 'ld' }), undefined);
+  assert.equal(E.analyticsProps({ search: 'x', event: 'all' }), undefined);
+});
+
+test('request tracker discards stale responses (search, scope change, back/forward)', () => {
+  const tracker = E.createRequestTracker();
+  const shown = [];
+  const pending = [];
+  const request = (label) => { const g = tracker.next(); pending.push({ g, label }); };
+  const resolve = (label) => { const p = pending.find((x) => x.label === label); if (tracker.isCurrent(p.g)) shown.push(label); };
+  request('policy:a'); request('ld:a'); // scope change before first returns
+  resolve('policy:a'); resolve('ld:a');
+  assert.deepEqual(shown, ['ld:a']);
+  request('back:policy:a'); request('forward:ld:a');
+  resolve('forward:ld:a'); resolve('back:policy:a');
+  assert.deepEqual(shown, ['ld:a', 'forward:ld:a']);
+});
+
+test('api service builds encoded /query and /card URLs (axios stubbed, no network)', () => {
+  const calls = [];
+  const axios = { get: async (url) => { calls.push(url); return { data: url.includes('/card') ? { id: 'l1' } : { results: [], cursor: 5, ld_enabled: true } }; }, post: async () => { throw new Error('no post'); } };
+  const api = load('services/api.ts', { axios: { default: axios, ...axios }, '../lib/eventScope': E }, { NODE_ENV: 'development' });
+  return Promise.all([
+    api.search('a&b #c', 0, { event: 'ld', exclude_division: 'hspolicy' }).then((r) => {
+      assert.equal(r.ld_enabled, true);
+      assert.equal(r.cursor, 5);
+    }),
+    api.getCard({ id: 'l1', occurrence_id: uuid(1), event: 'ld', exclude_division: 'ndtceda' }),
+  ]).then(() => {
+    assert.equal(calls[0], 'http://localhost:5001/query?search=a%26b%20%23c&cursor=0&event=ld&exclude_division=hspolicy');
+    assert.equal(calls[1], `http://localhost:5001/card?id=l1&occurrence_id=${uuid(1)}&event=ld&exclude_division=ndtceda`);
+    passed += 1;
+    console.log(`${passed} event-scope tests passed`);
+  }).catch((e) => { console.error(e); process.exit(1); });
+});

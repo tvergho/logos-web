@@ -1,5 +1,7 @@
 /* eslint-disable jsx-a11y/anchor-is-valid */
-import { useState, useEffect } from 'react';
+import {
+  useState, useEffect, useRef, useCallback,
+} from 'react';
 import Head from 'next/head';
 import { RangeKeyDict } from 'react-date-range';
 import { useRouter } from 'next/router';
@@ -9,44 +11,74 @@ import mixpanel from 'mixpanel-browser';
 import { useSession } from 'next-auth/react';
 import StyleSelect from '../components/StyleSelect';
 import {
-  InputBox, SearchResults, CardDetail, Filters,
+  InputBox, SearchResults, CardDetail, Filters, EventScopeControl,
 } from '../components/query';
 import * as apiService from '../services/api';
-import { SearchResult } from '../lib/types';
+import {
+  EventScope, ScopedResult, parseEventParam, isLdBuildEnabled, serverLdFlag, ldGate, decideScope, scopeNeedsLd, mergeUrlParams,
+  buildFilterParams, scopeKey, normalizeResults, cardKey, buildCardParams, validateCard, analyticsProps, createRequestTracker, appendPage, safeDecode, asUrlList, UrlKey,
+} from '../lib/eventScope';
 import {
   SideOption, sideOptions, divisionOptions, DivisionOption, yearOptions, YearOption, SchoolOption,
 } from '../lib/constants';
 
+// Next inlines this exact expression at build time.
+const LD_BUILD_ENABLED = isLdBuildEnabled(process.env.NEXT_PUBLIC_LD_ENABLED);
+
+type SearchContext = {
+  generation: number;
+  query: string;
+  scope: EventScope;
+  filterParams: Record<string, string | number>;
+  scopeKey: string;
+};
+
+type Selection = { result: ScopedResult; key: string; scope: EventScope };
+
 const QueryPage = () => {
   const [query, setQuery] = useState(''); // current user input in the search box
   const [citeSearch, setCiteSearch] = useState(''); // current user input in the cite box
-  const [results, setResults] = useState<Array<SearchResult>>([]); // results returned from the search API
-  const [cards, setCards] = useState<Record<string, any>>({}); // map of IDs to currently retrieved cards
-  const [selectedCard, setSelectedCard] = useState('');
+  const [results, setResults] = useState<Array<ScopedResult>>([]); // results returned from the search API, filtered to the scope
+  const [cards, setCards] = useState<Record<string, any>>({}); // map of card keys (scope|event|id|occurrence) to retrieved cards
+  const [cardErrors, setCardErrors] = useState<Record<string, string>>({});
+  const [selected, setSelected] = useState<Selection | null>(null);
   const [loading, setLoading] = useState(false);
-  const [scrollCursor, setScrollCursor] = useState(0);
+  const nextPage = useRef<number | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  // server's last reported ld_enabled; undefined until /schools or /query answers
+  const [serverLd, setServerLd] = useState<boolean | undefined>(undefined);
+  const [blockedScope, setBlockedScope] = useState<EventScope | null>(null);
+  const tracker = useRef(createRequestTracker());
+  const context = useRef<SearchContext | null>(null);
+  const inflightCursor = useRef<number | null>(null);
   const [schools, setSchools] = useState<Array<SchoolOption>>([]); // list of schoools returned from the API
   const router = useRouter();
   const { query: routerQuery } = router;
   const {
     search: urlSearch, start_date, end_date, exclude_sides, exclude_division, exclude_years, exclude_schools, cite_match, use_personal,
   } = routerQuery;
-  const [lastQuery, setLastQuery] = useState({});
-  const [downloadUrls, setDownloadUrls] = useState<Array<string>>([]);
+  const scope = parseEventParam(routerQuery.event);
+  const gate = ldGate(LD_BUILD_ENABLED, serverLd);
+  const decision = decideScope(scope, gate);
 
+  const { data: session, status } = useSession();
+  const routeKey = JSON.stringify([scopeKey(buildFilterParams(routerQuery, scope)), urlSearch, status]);
+  const [currentRoute, setCurrentRoute] = useState('');
+  const isCurrent = currentRoute === routeKey && decision.action === 'request';
+
+  const excludedSchoolNames = new Set(String(exclude_schools || '').split(','));
   // set the initial value of the filters based on the URL
   const urlSelectedSides = sideOptions.filter((side) => { return !exclude_sides?.includes(side.name); });
   const urlSelectedDivision = divisionOptions.filter((division) => { return !exclude_division?.includes(division.value); });
   const urlSelectedYears = yearOptions.filter((year) => { return !exclude_years?.includes(year.name); });
-  const urlSelectedSchools = schools.filter((school) => { return !exclude_schools?.includes(school.name); });
+  const urlSelectedSchools = schools.filter((school) => { return !excludedSchoolNames.has(school.name); });
 
   const [dateRange, setDateRange] = useState({
     startDate: new Date(),
     endDate: new Date(),
     key: 'selection',
   });
-
-  const { data: session, status } = useSession();
 
   /**
    * Load the list of schools from the API on page load.
@@ -55,10 +87,15 @@ const QueryPage = () => {
     apiService.getSchools().then((schools) => {
       const { colleges } = schools;
       setSchools(colleges.map((college: string, i: number) => ({ name: college, id: i })));
+      // bootstrap only: a /query response's ld_enabled always takes precedence
+      if (LD_BUILD_ENABLED) setServerLd((prev) => (prev === undefined ? serverLdFlag(schools) : prev));
+    }).catch(() => {
+      if (LD_BUILD_ENABLED) setServerLd((prev) => (prev === undefined ? false : prev));
     });
   }, []);
 
   useEffect(() => {
+    if (!process.env.NEXT_PUBLIC_MIXPANEL_KEY || scopeNeedsLd(parseEventParam(new URLSearchParams(window.location.search).get('event') || undefined))) return;
     mixpanel.track('Page View', {
       page: 'Home',
     });
@@ -68,33 +105,22 @@ const QueryPage = () => {
     * Updates the specified fields or remove them from the URL.
     * Will trigger a new search if the query is different from the last query.
     */
-  const updateUrl = (params: {[key: string]: string | undefined}, reset?: string[]) => {
-    const query: Record<string, string> = {
-      ...(params.search || urlSearch) && { search: params.search ? params.search : urlSearch as string },
-      ...(params.start_date || start_date) && { start_date: params.start_date ? params.start_date : start_date as string },
-      ...(params.end_date || end_date) && { end_date: params.end_date ? params.end_date : end_date as string },
-      ...(params.exclude_sides || exclude_sides) && { exclude_sides: params.exclude_sides ? params.exclude_sides : exclude_sides as string },
-      ...(params.exclude_division || exclude_division) && { exclude_division: params.exclude_division ? params.exclude_division : exclude_division as string },
-      ...(params.exclude_years || exclude_years) && { exclude_years: params.exclude_years ? params.exclude_years : exclude_years as string },
-      ...(params.exclude_schools || exclude_schools) && { exclude_schools: params.exclude_schools ? params.exclude_schools : exclude_schools as string },
-      ...(params.cite_match || cite_match) && { cite_match: params.cite_match ? params.cite_match : cite_match as string },
-      ...(params.use_personal || use_personal) && { use_personal: params.use_personal ? params.use_personal : use_personal as string },
-    };
-    for (const key of reset || []) {
-      delete query[key];
-    }
+  const updateUrl = (params: Partial<Record<UrlKey, string | undefined>>, reset?: string[]) => {
+    const query = mergeUrlParams(routerQuery, params, reset);
     router.push({
       pathname: '/query',
       query,
     });
-    mixpanel.track('Search', query);
+    // LD and All searches are never sent to external analytics
+    const props = analyticsProps(query);
+    if (process.env.NEXT_PUBLIC_MIXPANEL_KEY && props && scope === 'policy') mixpanel.track('Search', props);
   };
 
   /**
     * Updates the date range and triggers a new search.
     */
   const handleSelect = (ranges: RangeKeyDict) => {
-    if (urlSearch) {
+    if (urlSearch || cite_match) {
       if ((ranges.selection.endDate?.getTime() || 0) - (ranges.selection.startDate?.getTime() || 0) !== 0) {
         updateUrl({
           start_date: format((ranges.selection.startDate as Date), 'yyyy-MM-dd'),
@@ -143,71 +169,73 @@ const QueryPage = () => {
   };
 
   /**
-   * Initiates a new search with the current query, date range, and other query parameters from the API.
-   * @param query The query to search for.
-   * @param c The cursor to use for pagination.
-   * @param replaceResults Whether to replace the current results with the new results.
+   * Requests one page for the given search context. Responses from a superseded
+   * context (new search, filter or scope change, back/forward) are discarded.
    */
-  const searchRequest = (query = '', c = 0, replaceResults = false) => {
-    const q = {
-      query,
-      cursor: c,
-      ...(start_date) && { start_date },
-      ...(end_date) && { end_date },
-      ...(exclude_sides) && { exclude_sides },
-      ...(exclude_division) && { exclude_division },
-      ...(exclude_years) && { exclude_years },
-      ...(exclude_schools) && { exclude_schools },
-      ...(cite_match) && { cite_match },
-      ...(use_personal) && { use_personal },
-    };
+  const searchRequest = (ctx: SearchContext, c: number, replaceResults: boolean) => {
+    setLoading(true);
+    inflightCursor.current = c;
+    apiService.search(ctx.query, c, {
+      ...ctx.filterParams,
+      ...!!(ctx.scope === 'policy' && session && session.accessToken) && { access_token: session.accessToken as string },
+    }).then((response) => {
+      if (!tracker.current.isCurrent(ctx.generation)) return;
+      inflightCursor.current = null;
+      const serverFlag = serverLdFlag(response);
+      if (LD_BUILD_ENABLED) setServerLd(serverFlag);
+      setLoading(false);
 
-    if (!loading || JSON.stringify(q) !== JSON.stringify(lastQuery)) {
-      setLoading(true);
-      apiService.search(query, c, {
-        ...(start_date) && { start_date: Math.floor(new Date(start_date as string).getTime() / 1000) },
-        ...(end_date) && { end_date: Math.floor(new Date(end_date as string).getTime() / 1000) },
-        ...(exclude_sides) && { exclude_sides },
-        ...(exclude_division) && { exclude_division },
-        ...(exclude_years) && { exclude_years },
-        ...(exclude_schools) && { exclude_schools },
-        ...(cite_match) && { cite_match },
-        ...(use_personal) && { use_personal },
-        ...!!(session && session.accessToken) && { access_token: session.accessToken },
-      }).then((response) => {
-        const { results: responseResults, cursor } = response;
+      // fail closed: never display an LD/All response the server did not confirm
+      if (scopeNeedsLd(ctx.scope) && (!LD_BUILD_ENABLED || !serverFlag)) {
+        setResults([]);
+        setBlockedScope(ctx.scope);
+        return;
+      }
 
-        if (replaceResults) setResults(responseResults);
-        else setResults((prevResults) => { return [...prevResults, ...responseResults]; });
-
-        setLoading(false);
-        setScrollCursor(cursor);
-      });
-
-      setLastQuery(q);
-    }
+      const { results: page } = normalizeResults(response.results, ctx.scope, routerQuery);
+      if (replaceResults) setResults(page);
+      else setResults((prev) => appendPage(prev, page));
+      nextPage.current = response.cursor > c ? response.cursor : null;
+    }).catch((error) => {
+      if (!tracker.current.isCurrent(ctx.generation)) return;
+      inflightCursor.current = null;
+      setLoading(false);
+      if (scopeNeedsLd(ctx.scope) && error.response?.status === 403) {
+        setServerLd(false);
+      } else {
+        setFailed(true);
+      }
+    });
   };
 
   const loadMore = async () => {
-    if ((urlSearch && urlSearch.length > 0) || cite_match) {
-      searchRequest(decodeURI(urlSearch as string || ''), scrollCursor, false);
+    const ctx = context.current;
+    if (!ctx || !tracker.current.isCurrent(ctx.generation) || inflightCursor.current !== null) return;
+    if ((ctx.query && ctx.query.length > 0) || cite_match) {
+      if (nextPage.current !== null) searchRequest(ctx, nextPage.current, false);
     }
   };
 
-  // triggered for any changes in the URL
+  // triggered for any changes in the URL, and when the LD gate resolves
   useEffect(() => {
-    // initiates a new search if the query exists
-    if (status !== 'loading' && ((urlSearch && urlSearch.length > 0) || cite_match)) {
-      setQuery(decodeURI(urlSearch as string || ''));
-      searchRequest(decodeURI(urlSearch as string || ''), 0, true);
-    }
+    if (status === 'loading' || !router.isReady) return;
+    const generation = tracker.current.next(); // invalidates any in-flight request
+    inflightCursor.current = null;
+    const searchText = safeDecode(urlSearch as string || '');
+    const hasSearch = (urlSearch && urlSearch.length > 0) || cite_match;
 
-    if (cite_match) {
-      setCiteSearch(cite_match as string);
-    }
+    setQuery(searchText);
+    setCiteSearch(cite_match as string || '');
+    nextPage.current = null;
+    setFailed(false);
+    setSelected(null);
+    setResults([]);
+    setCards({});
+    setCardErrors({});
+    setCurrentRoute(routeKey);
 
     // update the date range based on changes to the URL
-    if (start_date && end_date) {
+    if (start_date && end_date && Number.isFinite(Date.parse(String(start_date))) && Number.isFinite(Date.parse(String(end_date)))) {
       const start = new Date(start_date as string);
       const end = new Date(end_date as string);
       start.setUTCHours(12, 0, 0, 0);
@@ -220,21 +248,79 @@ const QueryPage = () => {
           endDate: end,
         };
       });
+    } else {
+      setDateRange({ startDate: new Date(), endDate: new Date(), key: 'selection' });
     }
-  }, [routerQuery, status]);
 
-  const getCard = async (id: string) => {
-    if (!cards[id]) {
-      const card = await apiService.getCard(id);
-      setCards((c) => { return { ...c, [id]: card }; });
+    if (decision.action !== 'request') {
+      context.current = null;
+      setSelected(null);
+      setResults([]);
+      setLoading(decision.action === 'wait' && !!hasSearch);
+      setBlockedScope(decision.action === 'blocked' ? decision.requested : null);
+      return;
+    }
+
+    setBlockedScope(null);
+    const filterParams = buildFilterParams(routerQuery, scope);
+    const ctx: SearchContext = {
+      generation, query: searchText, scope, filterParams, scopeKey: scopeKey(filterParams),
+    };
+    context.current = ctx;
+    if (hasSearch) {
+      searchRequest(ctx, 0, true);
+    } else {
+      setResults([]);
+      setLoading(false);
+    }
+  }, [routeKey, router.isReady, decision.action, retry]);
+
+  const keyFor = useCallback((result: ScopedResult) => cardKey(context.current?.scopeKey || '', result), [results]);
+
+  const getCard = async (result: ScopedResult) => {
+    const ctx = context.current;
+    if (!ctx) return;
+    const key = cardKey(ctx.scopeKey, result);
+    if (result.event === 'policy' && cards[key]) return;
+    // an LD card is only fetched while LD is enabled, and only by occurrence
+    if (result.event === 'ld' && (gate !== 'enabled' || !result.occurrence_id)) return;
+    try {
+      const data = await apiService.getCard(buildCardParams(result, ctx.filterParams));
+      if (!tracker.current.isCurrent(ctx.generation)) return;
+      const card = validateCard(data, result);
+      if (card) {
+        setCards((c) => ({ ...c, [key]: card }));
+      } else {
+        setCardErrors((e) => ({ ...e, [key]: 'This card could not be loaded for the selected event.' }));
+      }
+    } catch (e) {
+      if (!tracker.current.isCurrent(ctx.generation)) return;
+      if (result.event === 'ld' && (e as any).response?.status === 403) setServerLd(false);
+      setCardErrors((errors) => ({ ...errors, [key]: 'This card could not be loaded.' }));
     }
   };
 
-  useEffect(() => {
-    if (selectedCard) {
-      getCard(selectedCard);
+  const onSelect = (result: ScopedResult) => {
+    const ctx = context.current;
+    if (!ctx) return;
+    const key = cardKey(ctx.scopeKey, result);
+    if (result.event === 'ld') {
+      setCards((prev) => ({ ...prev, [key]: undefined }));
+      setCardErrors((prev) => ({ ...prev, [key]: '' }));
     }
-  }, [selectedCard]);
+    setSelected({ result, key, scope: ctx.scope });
+  };
+
+  useEffect(() => {
+    if (selected) {
+      getCard(selected.result);
+    }
+  }, [selected]);
+
+  const onEventSelect = (next: EventScope) => {
+    if (next === 'policy') updateUrl({}, ['event']);
+    else updateUrl({ event: next });
+  };
 
   const onSideSelect = (sides: SideOption[]) => {
     if (sides.length === 1) {
@@ -287,11 +373,12 @@ const QueryPage = () => {
   return (
     <>
       <Head>
+        <meta name="referrer" content="no-referrer" />
         <title>Logos: A Debate Search Engine</title>
         <meta name="description" content="Search the wiki for cards" />
         <link rel="icon" href="/favicon.ico" />
       </Head>
-      <div className="logo">
+      <div className="logo query-logo">
         <Link href="/" passHref><a><h1>Logos</h1></a></Link>
         <StyleSelect />
       </div>
@@ -323,16 +410,41 @@ const QueryPage = () => {
           />
         </div>
 
-        <div className="page-row">
+        {LD_BUILD_ENABLED && gate === 'enabled' && (
+          <EventScopeControl value={scope} onChange={onEventSelect} />
+        )}
+        {scopeNeedsLd(scope) && decision.action === 'wait' && (
+          <p className="event-notice">Checking LD availability…</p>
+        )}
+        {(decision.action === 'blocked' || blockedScope) && (
+          <p className="event-notice" role="alert">
+            {(blockedScope || scope) === 'ld' ? 'LD' : 'All-event'} search isn&apos;t available right now. No results are shown.
+            <button type="button" onClick={() => onEventSelect('policy')}>Search policy only</button>
+          </p>
+        )}
+
+        {failed && <p className="event-notice" role="alert">Search failed. <button type="button" onClick={() => setRetry((n) => n + 1)}>Retry</button></p>}
+        {isCurrent && urlSearch && !loading && !failed && !results.length && (
+          <p className="event-notice" role="status">No results for this search and filter selection.</p>
+        )}
+        <div className="page-row search-content">
           <SearchResults
-            results={results}
-            setSelected={setSelectedCard}
+            key={routeKey}
+            results={isCurrent ? results : []}
+            onSelect={onSelect}
             cards={cards}
+            keyFor={keyFor}
             getCard={getCard}
             loadMore={loadMore}
-            setDownloadUrls={setDownloadUrls}
+            showBadges={LD_BUILD_ENABLED && gate === 'enabled'}
           />
-          <CardDetail card={cards[selectedCard]} downloadUrls={downloadUrls} />
+          <CardDetail
+            card={isCurrent && selected ? cards[selected.key] : undefined}
+            error={isCurrent && selected ? cardErrors[selected.key] : undefined}
+            event={selected?.result.event}
+            showBadge={LD_BUILD_ENABLED && gate === 'enabled'}
+            downloadUrls={selected && selected.result.event === 'policy' && selected.result.download_url ? asUrlList(selected.result.download_url) : undefined}
+          />
         </div>
       </div>
     </>

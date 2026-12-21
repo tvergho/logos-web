@@ -37,3 +37,6 @@ for(let trial=0;trial<200;trial++){
   assert.deepEqual(actual,expected);
 }
 console.log('200 generated overlapping-span cases passed');
+const cite = context.exports.generateStyledCite;
+assert.equal(cite('A&B <2026>', [[0,3]]), '<span style="font-size:13pt;font-weight:bold;">A&amp;B</span> &lt;2026&gt;');
+assert.equal(cite('1 < 2', null), '1 &lt; 2');

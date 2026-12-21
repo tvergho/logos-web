@@ -1,21 +1,21 @@
 import axios from 'axios';
+import { buildApiUrl } from '../lib/eventScope';
 
 const oldUrl = 'https://logos-web.onrender.com';
 const newUrl = 'https://logos-debate.duckdns.org';
 const apiUrl = process.env.NODE_ENV === 'development' ? 'http://localhost:5001' : newUrl;
 
-export const search = async (query: string, cursor = 0, additionalParams = {}) => {
-  let url = `${apiUrl}/query?search=${query}&cursor=${cursor}`;
-  Object.entries(additionalParams).forEach(([key, value]) => {
-    url += `&${key}=${value}`;
-  });
+type Params = Record<string, string | number | boolean | undefined | null>;
 
+export const search = async (query: string, cursor = 0, additionalParams: Params = {}) => {
+  const url = buildApiUrl(apiUrl, '/query', { search: query, cursor, ...additionalParams });
   const response = await axios.get(url);
-  return { results: response.data.results, cursor: response.data.cursor };
+  return { results: response.data.results, cursor: response.data.cursor, ld_enabled: response.data.ld_enabled };
 };
 
-export const getCard = async (id: string) => {
-  const response = await axios.get(`${apiUrl}/card?id=${id}`);
+/** Fetches one card. `params` carries id, occurrence_id, event and the search's filter params. */
+export const getCard = async (params: Params & { id: string }) => {
+  const response = await axios.get(buildApiUrl(apiUrl, '/card', params));
   return response.data;
 };
 
