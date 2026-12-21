@@ -103,3 +103,47 @@ a {
 .rdrDateDisplayWrapper {
   background-color: transparent !important;
 }
+.event-notice {
+  font-size: 14px;
+  color: rgba(0,0,0,0.7);
+  margin: 0 0 10px 0;
+  max-width: 100%;
+
+  button {
+    margin-left: 8px;
+    background: 0;
+    border: 0;
+    padding: 0;
+    color: $dark-green;
+    font-family: inherit;
+    font-size: 14px;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+}
+
+@media screen and (max-width: 600px) {
+  .event-notice button {
+    display: block;
+    margin: 6px 0 0 0;
+  }
+}
+
+@media screen and (max-width: 600px) {
+  .query-logo {
+    padding: 10px 14px 0;
+    flex-wrap: wrap;
+    h1 { font-size: 32px; }
+    select { min-width: 96px; }
+  }
+  .query-page {
+    padding: 12px 14px 0;
+    height: calc(100dvh - 60px);
+    overflow-y: auto;
+  }
+  .search-content {
+    flex-direction: column;
+    flex: 1;
+    min-height: 320px;
+  }
+}

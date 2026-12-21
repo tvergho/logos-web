@@ -8,7 +8,7 @@ import {
   InfiniteLoader, AutoSizer, List, CellMeasurerCache, ListRowRenderer, CellMeasurer,
 } from 'react-virtualized';
 import useWindowSize from '../../lib/useWindowSize';
-import type { SearchResult } from '../../lib/types';
+import { mergeDuplicateResults, eventLabel, ScopedResult } from '../../lib/eventScope';
 import { generateStyledCite } from '../../lib/utils';
 import DownloadLink from '../DownloadLink';
 import styles from './styles.module.scss';
@@ -16,16 +16,17 @@ import styles from './styles.module.scss';
 const stringSimilarity = require('string-similarity');
 
 type SearchResultsProps = {
-  results: Array<SearchResult>;
-  setSelected: (id: string) => void;
+  results: Array<ScopedResult>;
+  onSelect: (result: ScopedResult) => void;
   cards: Record<string, any>;
-  getCard: (id: string) => Promise<void>;
+  keyFor: (result: ScopedResult) => string;
+  getCard: (result: ScopedResult) => Promise<void>;
   loadMore: () => Promise<any>;
-  setDownloadUrls: (urls: string[]) => void;
+  showBadges: boolean;
 };
 
 const SearchResults = ({
-  results, setSelected, cards, getCard, loadMore, setDownloadUrls,
+  results, onSelect, cards, keyFor, getCard, loadMore, showBadges,
 }: SearchResultsProps) => {
   const { width } = useWindowSize();
   const cache = useRef(new CellMeasurerCache({
@@ -38,41 +39,9 @@ const SearchResults = ({
 
   // filter the list by string similarity to avoid showing duplicate cards
   // successive cards with a combined tag + cite similarity of 0.95 or greater compared with any other previous card
-  // will not be shown in the final set of search results
-  const filteredResults = useMemo<Array<SearchResult>>(() => {
-    return results.reduce<Array<SearchResult>>((acc, result) => {
-      const existingIndex = acc.findIndex((r) => {
-        return stringSimilarity.compareTwoStrings(`${r.tag} ${r.cite}`, `${result.tag} ${result.cite}`) > 0.95;
-      });
-
-      if (existingIndex === -1) {
-        return [...acc, result];
-      }
-
-      const existingResult = acc[existingIndex];
-      const updatedResult: SearchResult = { ...existingResult };
-
-      const existingUrls = Array.isArray(updatedResult.download_url)
-        ? [...updatedResult.download_url]
-        : updatedResult.download_url ? [updatedResult.download_url] : [];
-
-      const incomingUrl = Array.isArray(result.download_url)
-        ? result.download_url
-        : result.download_url ? [result.download_url] : [];
-
-      const mergedUrls = [...existingUrls];
-      incomingUrl.forEach((url) => {
-        if (!mergedUrls.includes(url)) {
-          mergedUrls.push(url);
-        }
-      });
-
-      updatedResult.download_url = mergedUrls.length === 1 ? mergedUrls[0] : mergedUrls;
-
-      const next = [...acc];
-      next[existingIndex] = updatedResult;
-      return next;
-    }, []);
+  // of the same event will not be shown in the final set of search results
+  const filteredResults = useMemo<Array<ScopedResult>>(() => {
+    return mergeDuplicateResults(results, stringSimilarity.compareTwoStrings);
   }, [results]);
 
   useEffect(() => {
@@ -87,46 +56,57 @@ const SearchResults = ({
   }, [results[0], width, filteredResults]);
 
   const rowRenderer: ListRowRenderer = ({
-    index, parent, key, style,
+    index, parent, key: rowKey, style,
   }) => {
     const result = filteredResults[index];
 
     // largely deprecated
     // in previous versions of the app, this would load the first couple lines of the card body early
     // if the tag was cut off early and the cite didn't contain cite info
-    if (!cards[result.id] && !/\d/.test(result.cite) && !requested[result.id]) {
-      getCard(result.id).then(() => {
+    const key = keyFor(result);
+    if (result.event === 'policy' && !cards[key] && !/\d/.test(result.cite) && !requested[key]) {
+      getCard(result).then(() => {
         cache.current.clear(index, 0);
       });
-      setRequested((prev) => ({ ...prev, [result.id]: true }));
+      setRequested((prev) => ({ ...prev, [key]: true }));
     }
 
-    const card = cards[result.id];
+    const card = cards[key];
 
     const onClick = () => {
-      setSelected(result.id);
-      if (result.download_url) {
-        setDownloadUrls(Array.isArray(result.download_url) ? result.download_url : [result.download_url]);
-      }
+      onSelect(result);
     };
 
     return (
       <CellMeasurer
-        key={key}
+        key={rowKey}
         cache={cache.current}
         parent={parent}
         columnIndex={0}
         rowIndex={index}
       >
-        <div key={result.id} className={styles.result} role="button" tabIndex={0} onClick={onClick} style={style}>
+        <div key={key}
+          className={styles.result}
+          role="button"
+          tabIndex={0}
+          onClick={onClick}
+          onKeyDown={(e) => {
+            if (e.target === e.currentTarget && ['Enter', ' '].includes(e.key)) {
+              e.preventDefault();
+              onClick();
+            }
+          }}
+          style={style}
+        >
+          {showBadges && <span className={`${styles.badge} ${styles[`badge-${result.event}`]}`}>{eventLabel(result.event)}</span>}
           <div className={styles.tag}>{/\d/.test(result.cite) ? result.tag : `${result.tag} ${result.cite}`}</div>
           <div className={styles.cite}
             dangerouslySetInnerHTML={{
               __html: (/\d/.test(result.cite) ? generateStyledCite(result.cite, result.cite_emphasis, 11)
-                : (card ? card.body.find((p: string) => /\d/.test(p)) : '')),
+                : generateStyledCite(card?.body.find((p: string) => /\d/.test(p)))),
             }}
           />
-          <DownloadLink url={result.download_url} />
+          {result.event === 'policy' && <DownloadLink url={result.download_url} />}
         </div>
       </CellMeasurer>
     );

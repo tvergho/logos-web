@@ -8,16 +8,22 @@ import { AppContext } from '../../lib/appContext';
 import type { Card } from '../../lib/types';
 import { generateStyledCite, generateStyledParagraph } from '../../lib/utils';
 import DownloadLink from '../DownloadLink';
+import { EventKind, eventLabel } from '../../lib/eventScope';
 import styles from './styles.module.scss';
 
 type CardProps = {
   card?: Card;
   downloadUrls?: string[];
+  event?: EventKind;
+  showBadge?: boolean;
+  error?: string;
 }
 
 const LINE_HEIGHT = '107%';
 
-const CardDetail = ({ card, downloadUrls }: CardProps) => {
+const CardDetail = ({
+  card, downloadUrls, event, showBadge, error,
+}: CardProps) => {
   const styledCite = generateStyledCite(card?.cite, card?.cite_emphasis);
   const container = useRef<HTMLDivElement>(null);
   const { highlightColor } = useContext(AppContext);
@@ -40,6 +46,10 @@ const CardDetail = ({ card, downloadUrls }: CardProps) => {
 
   return (
     <div className={styles.card}>
+      {!card && !!error && <p className={styles.notice} role="alert">{error}</p>}
+      {!!card && showBadge && !!event && (
+        <span className={`${styles.badge} ${styles[`badge-${event}`]}`}>{eventLabel(event)}</span>
+      )}
       {!!card && (
         <>
           <div ref={container}>
@@ -80,9 +90,11 @@ const CardDetail = ({ card, downloadUrls }: CardProps) => {
               );
             })}
           </div>
-          <div className={styles.download}>
-            <DownloadLink url={downloadUrls || card.download_url || card.s3_url} />
-          </div>
+          {event !== 'ld' && (
+            <div className={styles.download}>
+              <DownloadLink url={downloadUrls || card.download_url || card.s3_url} />
+            </div>
+          )}
         </>
       )}
     </div>

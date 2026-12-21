@@ -2,9 +2,12 @@
 import { IncomingHttpHeaders } from 'http';
 import type { Card } from './types';
 
+const escape = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+  .replace(/'/g, '&#39;');
+
 export const generateStyledCite = (cite?: string, cite_emphasis: Array<[number, number]> = [], fontSize = 13) => {
   if (!cite) return '';
-  if (!cite_emphasis) return cite;
+  if (!cite_emphasis) return escape(cite);
 
   const citeObj: Record<string, string> = {};
 
@@ -13,14 +16,13 @@ export const generateStyledCite = (cite?: string, cite_emphasis: Array<[number, 
     citeObj[end] = `${citeObj[end] || ''}</span>`;
   }
 
-  const styledCite = cite.replace(/(?:)/g, (_, index) => citeObj[index] || '');
-
-  return styledCite;
+  // Source text stays plain text. Formatting offsets refer to the unescaped citation.
+  let html = '';
+  for (let i = 0; i < cite.length; i += 1) html += (citeObj[i] || '') + escape(cite[i]);
+  return html + (citeObj[cite.length] || '');
 };
 
 export const generateStyledParagraph = (card: Card, i: number, paragraph: string, highlightColor = 'yellow') => {
-  const escape = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
   const color = ['yellow', 'lime', 'aqua'].includes(highlightColor) ? highlightColor : 'yellow';
   // Sweep span boundaries to render disjoint segments, including crossing spans.
   // Counts handle overlapping spans of the same kind without switching off early.
