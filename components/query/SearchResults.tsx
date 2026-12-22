@@ -1,6 +1,5 @@
 /* eslint-disable react/no-danger */
 /* eslint-disable no-nested-ternary */
-/* eslint-disable @typescript-eslint/no-var-requires */
 import {
   useState, useRef, useEffect, useMemo,
 } from 'react';
@@ -12,8 +11,6 @@ import { mergeDuplicateResults, eventLabel, ScopedResult } from '../../lib/event
 import { generateStyledCite } from '../../lib/utils';
 import DownloadLink from '../DownloadLink';
 import styles from './styles.module.scss';
-
-const stringSimilarity = require('string-similarity');
 
 type SearchResultsProps = {
   results: Array<ScopedResult>;
@@ -37,11 +34,9 @@ const SearchResults = ({
   const loader = useRef<InfiniteLoader>(null);
   const [requested, setRequested] = useState<Record<string, any>>({});
 
-  // filter the list by string similarity to avoid showing duplicate cards
-  // successive cards with a combined tag + cite similarity of 0.95 or greater compared with any other previous card
-  // of the same event will not be shown in the final set of search results
+  // Merge into the first same-event match with tag and cite similarity strictly above 0.95.
   const filteredResults = useMemo<Array<ScopedResult>>(() => {
-    return mergeDuplicateResults(results, stringSimilarity.compareTwoStrings);
+    return mergeDuplicateResults(results);
   }, [results]);
 
   useEffect(() => {

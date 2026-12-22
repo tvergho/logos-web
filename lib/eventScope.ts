@@ -305,6 +305,42 @@ export const asUrlList = (url?: string | string[]) => {
   return url ? [url] : [];
 };
 
+// Preserve string-similarity's whitespace removal and UTF-16 pairs, including repeats.
+// Each pair of 16-bit code units fits exactly in one unsigned 32-bit integer.
+const bigrams = (value: string) => {
+  const text = value.replace(/\s+/g, '');
+  const pairs = new Uint32Array(Math.max(0, text.length - 1));
+  for (let i = 0; i < pairs.length; i += 1) {
+    pairs[i] = text.charCodeAt(i) * 65536 + text.charCodeAt(i + 1);
+  }
+  return { text, pairs: pairs.sort() };
+};
+
+type Bigrams = ReturnType<typeof bigrams>;
+
+const diceAbove = (left: Bigrams, right: Bigrams, threshold: number) => {
+  if (left.text === right.text) return threshold < 1;
+  const a = left.pairs;
+  const b = right.pairs;
+  if (!a.length || !b.length) return threshold < 0;
+  const total = a.length + b.length;
+  let i = 0;
+  let j = 0;
+  let common = 0;
+  while (i < a.length && j < b.length) {
+    // At best, every remaining pair in the shorter suffix matches.
+    const upper = common + Math.min(a.length - i, b.length - j);
+    if ((2 * upper) / total <= threshold) return false;
+    if (a[i] === b[j]) {
+      common += 1;
+      i += 1;
+      j += 1;
+    } else if (a[i] < b[j]) i += 1;
+    else j += 1;
+  }
+  return (2 * common) / total > threshold;
+};
+
 /**
  * Collapses near-duplicate results (tag + cite similarity above `threshold`) into
  * the first occurrence, merging download links. Never merges across events, and
@@ -312,12 +348,22 @@ export const asUrlList = (url?: string | string[]) => {
  */
 export const mergeDuplicateResults = (
   results: ScopedResult[],
-  similarity: (a: string, b: string) => number,
+  similarity?: (a: string, b: string) => number,
   threshold = 0.95,
 ): ScopedResult[] => {
+  const kept: Bigrams[] = [];
   return results.reduce<ScopedResult[]>((acc, result) => {
-    const existingIndex = acc.findIndex((r) => canMergeResults(r, result) && similarity(`${r.tag} ${r.cite}`, `${result.tag} ${result.cite}`) > threshold);
-    if (existingIndex === -1) return [...acc, result];
+    const text = `${result.tag} ${result.cite}`;
+    const profile = similarity ? undefined : bigrams(text);
+    const existingIndex = acc.findIndex((r, index) => canMergeResults(r, result) && (
+      profile ? diceAbove(kept[index], profile, threshold)
+        : similarity && similarity(`${r.tag} ${r.cite}`, text) > threshold
+    ));
+    if (existingIndex === -1) {
+      if (profile) kept.push(profile);
+      acc.push(result);
+      return acc;
+    }
     const existing = acc[existingIndex];
     if (existing.event !== 'policy') return acc;
     const merged = asUrlList(existing.download_url);
