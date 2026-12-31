@@ -1,12 +1,6 @@
-/**
- * Event scope (Policy / LD / All) helpers.
- *
- * Everything here is pure so it can be tested without a browser or network.
- * The LD rollout is fail-closed: LD (or All) results are only ever requested or
- * shown when the build flag is on AND the server has said `ld_enabled === true`.
- * Old URLs (no `event` param) and old servers (no `event` / `ld_enabled` fields)
- * behave exactly as policy-only.
- */
+// Staged LD requires explicit server and build opt-in. All is a recognised,
+// unavailable scope. Never downgrade a blocked link to a Policy request.
+export const LD_CONTRACT = 'ld-v1';
 
 export type EventScope = 'policy' | 'ld' | 'all';
 export type EventKind = 'policy' | 'ld';
@@ -15,7 +9,6 @@ export const EVENT_SCOPES: EventScope[] = ['all', 'policy', 'ld'];
 export const DEFAULT_SCOPE: EventScope = 'policy';
 
 export const eventScopeOptions: Array<{ value: EventScope; label: string }> = [
-  { value: 'all', label: 'All' },
   { value: 'policy', label: 'Policy only' },
   { value: 'ld', label: 'LD only' },
 ];
@@ -33,24 +26,26 @@ const first = (value: QueryValue) => (Array.isArray(value) ? value[0] : value);
  * an LD/All link is unavailable instead of silently showing policy as LD.
  */
 export const parseEventParam = (value: QueryValue): EventScope => {
+  if (Array.isArray(value) && value.length > 1) return 'all'; // Block ambiguous links.
   const raw = (first(value) || '').trim().toLowerCase();
   return (EVENT_SCOPES as string[]).includes(raw) ? raw as EventScope : DEFAULT_SCOPE;
 };
 
-/** The build flag. Pass `process.env.NEXT_PUBLIC_LD_ENABLED` (Next inlines that exact expression). */
+/** The build flag. Pass `process.env.NEXT_PUBLIC_ISOLATED_LD` (Next inlines that exact expression). */
 export const isLdBuildEnabled = (flag: string | undefined) => flag === 'true';
 
-/** Server policy as reported by a response. Anything other than literal `true` is off. */
+// Old servers and inconsistent responses never unlock this route.
 export const serverLdFlag = (data: unknown): boolean => {
-  return !!data && typeof data === 'object' && (data as Record<string, unknown>).ld_enabled === true;
+  if (!data || typeof data !== 'object') return false;
+  const { scope_contract, ld_enabled, scopes } = data as Record<string, unknown>;
+  if (scope_contract !== LD_CONTRACT || ld_enabled !== false || !scopes || typeof scopes !== 'object') return false;
+  const allowed = scopes as Record<string, unknown>;
+  return allowed.policy === true && allowed.ld === true && allowed.all === false;
 };
 
 export type LdGate = 'enabled' | 'disabled' | 'pending';
 
-/**
- * Combines the build flag and the server's last known `ld_enabled`.
- * `serverEnabled` is undefined until /schools or /query has answered.
- */
+// Check /events separately from ordinary Policy traffic.
 export const ldGate = (buildEnabled: boolean, serverEnabled: boolean | undefined): LdGate => {
   if (!buildEnabled || serverEnabled === false) return 'disabled';
   if (serverEnabled === undefined) return 'pending';
@@ -67,6 +62,7 @@ export type ScopeDecision =
 
 /** Decides whether a search for `scope` may be sent now. Never downgrades LD/All to policy. */
 export const decideScope = (scope: EventScope, gate: LdGate): ScopeDecision => {
+  if (scope === 'all') return { action: 'blocked', requested: scope };
   if (!scopeNeedsLd(scope)) return { action: 'request', scope };
   if (gate === 'enabled') return { action: 'request', scope };
   if (gate === 'pending') return { action: 'wait' };
@@ -108,7 +104,7 @@ export const mergeUrlParams = (
 ): Record<string, string> => {
   const out: Record<string, string> = {};
   URL_KEYS.forEach((key) => {
-    const value = updates[key] || first(current[key]);
+    const value = updates[key] || (key === 'event' ? parseEventParam(current[key]) : first(current[key]));
     if (value) out[key] = value;
   });
   reset.forEach((key) => { delete out[key]; });
@@ -127,6 +123,7 @@ export const toUnixDate = (date: string) => {
 /** Converts URL params to the API's filter params, always naming the event explicitly. */
 export const buildFilterParams = (urlParams: Record<string, QueryValue>, scope: EventScope) => {
   const params: Record<string, string | number> = { event: scope };
+  if (scope === 'ld') params.scope_contract = LD_CONTRACT;
   FILTER_KEYS.forEach((key) => {
     const value = first(urlParams[key]);
     if (!value) return;
@@ -191,7 +188,7 @@ export const resultEvent = (raw: RawResult, scope: EventScope): EventKind | unde
   return event;
 };
 
-export const scopeAllows = (scope: EventScope, event: EventKind) => scope === 'all' || scope === event;
+export const scopeAllows = (scope: EventScope, event: EventKind) => scope === event;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -238,6 +235,7 @@ export const cardKey = (scope: string, result: Pick<ScopedResult, 'id' | 'event'
 
 /** Params for /card: identity plus the same filter params as the search (event set to the result's event). */
 export const buildCardParams = (result: Pick<ScopedResult, 'id' | 'event' | 'occurrence_id'>, filterParams: Record<string, string | number>) => {
+  if (filterParams.event !== result.event) throw new Error('Inconsistent card scope');
   return {
     ...filterParams,
     event: result.event,
@@ -256,7 +254,7 @@ export const validateCard = (card: unknown, result: Pick<ScopedResult, 'id' | 'e
   if (c.id !== result.id) return undefined;
   const cardEvent = c.event === 'ld' || c.event === 'policy' ? c.event : undefined;
   if (result.event === 'ld') {
-    if (cardEvent !== 'ld') return undefined;
+    if (!serverLdFlag(c) || !result.occurrence_id || !UUID.test(result.occurrence_id) || cardEvent !== 'ld') return undefined;
     if (c.occurrence_id !== result.occurrence_id) return undefined;
     if (c.division !== 'hsld' || String(c.year) !== '26') return undefined;
   } else {
@@ -269,6 +267,9 @@ export const validateCard = (card: unknown, result: Pick<ScopedResult, 'id' | 'e
   if (result.event === 'ld') {
     delete validated.download_url;
     delete validated.s3_url;
+    delete validated.team;
+    delete validated.school;
+    delete validated.filename;
   }
   return validated;
 };

@@ -23,7 +23,7 @@ import {
 } from '../lib/constants';
 
 // Next inlines this exact expression at build time.
-const LD_BUILD_ENABLED = isLdBuildEnabled(process.env.NEXT_PUBLIC_LD_ENABLED);
+const LD_BUILD_ENABLED = isLdBuildEnabled(process.env.NEXT_PUBLIC_ISOLATED_LD);
 
 type SearchContext = {
   generation: number;
@@ -44,9 +44,11 @@ const QueryPage = () => {
   const [selected, setSelected] = useState<Selection | null>(null);
   const [loading, setLoading] = useState(false);
   const nextPage = useRef<number | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<false | 'busy' | 'error'>(false);
   const [retry, setRetry] = useState(0);
-  // server's last reported ld_enabled; undefined until /schools or /query answers
+  const [expired, setExpired] = useState(false);
+  const ldSelection = useRef(0);
+  // Readiness is independent of Policy responses.
   const [serverLd, setServerLd] = useState<boolean | undefined>(undefined);
   const [blockedScope, setBlockedScope] = useState<EventScope | null>(null);
   const tracker = useRef(createRequestTracker());
@@ -65,7 +67,10 @@ const QueryPage = () => {
   const { data: session, status } = useSession();
   const routeKey = JSON.stringify([scopeKey(buildFilterParams(routerQuery, scope)), urlSearch, status]);
   const [currentRoute, setCurrentRoute] = useState('');
-  const isCurrent = currentRoute === routeKey && decision.action === 'request';
+  const incompatible = scope === 'ld' && (!!exclude_sides || !!exclude_schools || !!use_personal
+    || String(exclude_division || '').split(',').some((d) => d === 'hspolicy' || d === 'hsld')
+    || String(exclude_years || '').split(',').includes('26'));
+  const isCurrent = !incompatible && currentRoute === routeKey && decision.action === 'request';
 
   const excludedSchoolNames = new Set(String(exclude_schools || '').split(','));
   // set the initial value of the filters based on the URL
@@ -87,15 +92,17 @@ const QueryPage = () => {
     apiService.getSchools().then((schools) => {
       const { colleges } = schools;
       setSchools(colleges.map((college: string, i: number) => ({ name: college, id: i })));
-      // bootstrap only: a /query response's ld_enabled always takes precedence
-      if (LD_BUILD_ENABLED) setServerLd((prev) => (prev === undefined ? serverLdFlag(schools) : prev));
-    }).catch(() => {
-      if (LD_BUILD_ENABLED) setServerLd((prev) => (prev === undefined ? false : prev));
-    });
+    }).catch(() => setSchools([]));
+    if (!LD_BUILD_ENABLED) return undefined;
+    let active = true;
+    apiService.getEvents().then((data) => {
+      if (active) setServerLd(serverLdFlag(data));
+    }).catch(() => { if (active) setServerLd(false); });
+    return () => { active = false; };
   }, []);
 
   useEffect(() => {
-    if (!process.env.NEXT_PUBLIC_MIXPANEL_KEY || scopeNeedsLd(parseEventParam(new URLSearchParams(window.location.search).get('event') || undefined))) return;
+    if (!process.env.NEXT_PUBLIC_MIXPANEL_KEY || scopeNeedsLd(parseEventParam(new URLSearchParams(window.location.search).getAll('event')))) return;
     mixpanel.track('Page View', {
       page: 'Home',
     });
@@ -182,7 +189,7 @@ const QueryPage = () => {
       if (!tracker.current.isCurrent(ctx.generation)) return;
       inflightCursor.current = null;
       const serverFlag = serverLdFlag(response);
-      if (LD_BUILD_ENABLED) setServerLd(serverFlag);
+      if (ctx.scope === 'ld') setServerLd(serverFlag);
       setLoading(false);
 
       // fail closed: never display an LD/All response the server did not confirm
@@ -200,17 +207,17 @@ const QueryPage = () => {
       if (!tracker.current.isCurrent(ctx.generation)) return;
       inflightCursor.current = null;
       setLoading(false);
-      if (scopeNeedsLd(ctx.scope) && error.response?.status === 403) {
+      if (scopeNeedsLd(ctx.scope) && [403, 503].includes(error.response?.status)) {
         setServerLd(false);
       } else {
-        setFailed(true);
+        setFailed(ctx.scope === 'ld' && error.response?.status === 429 ? 'busy' : 'error');
       }
     });
   };
 
   const loadMore = async () => {
     const ctx = context.current;
-    if (!ctx || !tracker.current.isCurrent(ctx.generation) || inflightCursor.current !== null) return;
+    if (!ctx || decision.action !== 'request' || ctx.scope !== scope || !tracker.current.isCurrent(ctx.generation) || inflightCursor.current !== null) return;
     if ((ctx.query && ctx.query.length > 0) || cite_match) {
       if (nextPage.current !== null) searchRequest(ctx, nextPage.current, false);
     }
@@ -228,6 +235,7 @@ const QueryPage = () => {
     setCiteSearch(cite_match as string || '');
     nextPage.current = null;
     setFailed(false);
+    setExpired(false);
     setSelected(null);
     setResults([]);
     setCards({});
@@ -267,45 +275,71 @@ const QueryPage = () => {
       generation, query: searchText, scope, filterParams, scopeKey: scopeKey(filterParams),
     };
     context.current = ctx;
+    if (incompatible) {
+      context.current = null;
+      setLoading(false);
+      return;
+    }
     if (hasSearch) {
       searchRequest(ctx, 0, true);
     } else {
       setResults([]);
       setLoading(false);
     }
-  }, [routeKey, router.isReady, decision.action, retry]);
+  }, [routeKey, router.isReady, decision.action, incompatible, retry]);
 
   const keyFor = useCallback((result: ScopedResult) => cardKey(context.current?.scopeKey || '', result), [results]);
 
   const getCard = async (result: ScopedResult) => {
     const ctx = context.current;
-    if (!ctx) return;
+    if (!ctx || decision.action !== 'request' || ctx.scope !== scope || result.event !== ctx.scope) return;
     const key = cardKey(ctx.scopeKey, result);
     if (result.event === 'policy' && cards[key]) return;
     // an LD card is only fetched while LD is enabled, and only by occurrence
     if (result.event === 'ld' && (gate !== 'enabled' || !result.occurrence_id)) return;
+    const selection = ldSelection.current;
+    const valid = () => tracker.current.isCurrent(ctx.generation)
+      && (result.event === 'policy' || selection === ldSelection.current);
     try {
       const data = await apiService.getCard(buildCardParams(result, ctx.filterParams));
-      if (!tracker.current.isCurrent(ctx.generation)) return;
+      if (!valid()) return;
       const card = validateCard(data, result);
       if (card) {
         setCards((c) => ({ ...c, [key]: card }));
       } else {
+        if (result.event === 'ld' && !serverLdFlag(data)) setServerLd(false);
         setCardErrors((e) => ({ ...e, [key]: 'This card could not be loaded for the selected event.' }));
       }
     } catch (e) {
-      if (!tracker.current.isCurrent(ctx.generation)) return;
-      if (result.event === 'ld' && (e as any).response?.status === 403) setServerLd(false);
+      if (!valid()) return;
+      const statusCode = (e as any).response?.status;
+      if (result.event === 'ld' && statusCode === 404) {
+        // A withdrawn document may have multiple results. Discard this entire snapshot.
+        tracker.current.next();
+        context.current = null;
+        nextPage.current = null;
+        inflightCursor.current = null;
+        setResults([]);
+        setCards({});
+        setCardErrors({});
+        setSelected(null);
+        setLoading(false);
+        setFailed(false);
+        setExpired(true);
+        return;
+      }
+      if (result.event === 'ld' && [403, 503].includes(statusCode)) setServerLd(false);
       setCardErrors((errors) => ({ ...errors, [key]: 'This card could not be loaded.' }));
     }
   };
 
   const onSelect = (result: ScopedResult) => {
     const ctx = context.current;
-    if (!ctx) return;
+    if (!ctx || decision.action !== 'request' || ctx.scope !== scope || result.event !== ctx.scope) return;
     const key = cardKey(ctx.scopeKey, result);
     if (result.event === 'ld') {
-      setCards((prev) => ({ ...prev, [key]: undefined }));
+      ldSelection.current += 1;
+      setCards({});
       setCardErrors((prev) => ({ ...prev, [key]: '' }));
     }
     setSelected({ result, key, scope: ctx.scope });
@@ -319,7 +353,7 @@ const QueryPage = () => {
 
   const onEventSelect = (next: EventScope) => {
     if (next === 'policy') updateUrl({}, ['event']);
-    else updateUrl({ event: next });
+    else updateUrl({ event: next }, ['exclude_sides', 'exclude_schools', 'exclude_division', 'exclude_years', 'use_personal']);
   };
 
   const onSideSelect = (sides: SideOption[]) => {
@@ -394,6 +428,7 @@ const QueryPage = () => {
             citeValue={citeSearch}
           />
           <Filters
+            isLd={scope === 'ld'}
             selectionRange={dateRange}
             handleSelect={handleSelect}
             resetDate={resetDate}
@@ -413,6 +448,9 @@ const QueryPage = () => {
         {LD_BUILD_ENABLED && gate === 'enabled' && (
           <EventScopeControl value={scope} onChange={onEventSelect} />
         )}
+        {scope === 'ld' && decision.action === 'request' && (
+          <p className="event-notice">High school LD · December 15, 2026 snapshot · Side and school unavailable</p>
+        )}
         {scopeNeedsLd(scope) && decision.action === 'wait' && (
           <p className="event-notice">Checking LD availability…</p>
         )}
@@ -423,8 +461,25 @@ const QueryPage = () => {
           </p>
         )}
 
-        {failed && <p className="event-notice" role="alert">Search failed. <button type="button" onClick={() => setRetry((n) => n + 1)}>Retry</button></p>}
-        {isCurrent && urlSearch && !loading && !failed && !results.length && (
+        {incompatible && decision.action === 'request' && (
+          <p className="event-notice" role="alert">
+            These filters are unavailable for high school LD in 2026–27.
+            <button type="button" onClick={() => onEventSelect('ld')}>Clear incompatible filters</button>
+          </p>
+        )}
+        {failed && (
+          <p className="event-notice" role="alert">
+            {failed === 'busy' ? 'LD search is busy. Try again in a few seconds.' : 'Search failed.'}
+            {' '}
+            <button type="button" onClick={() => setRetry((n) => n + 1)}>Retry</button>
+          </p>
+        )}
+        {isCurrent && expired && (
+          <p className="event-notice" role="alert">
+            This LD card is no longer available. <button type="button" onClick={() => setRetry((n) => n + 1)}>Refresh results</button>
+          </p>
+        )}
+        {isCurrent && urlSearch && !loading && !failed && !expired && !results.length && (
           <p className="event-notice" role="status">No results for this search and filter selection.</p>
         )}
         <div className="page-row search-content">

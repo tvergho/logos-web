@@ -33,8 +33,12 @@ test('build flag requires the literal string true', () => {
   ['TRUE', '1', 'yes', '', undefined].forEach((v) => assert.equal(E.isLdBuildEnabled(v), false));
 });
 
-test('server flag requires literal true', () => {
-  assert.equal(E.serverLdFlag({ ld_enabled: true }), true);
+const ready = { ld_enabled: false, scope_contract: 'ld-v1', scopes: { policy: true, ld: true, all: false } };
+test('legacy flags and mixed contracts never open LD', () => {
+  assert.equal(E.serverLdFlag(ready), true);
+  assert.equal(E.serverLdFlag({ ld_enabled: true }), false);
+  assert.equal(E.serverLdFlag({ ...ready, scopes: { ...ready.scopes, all: true } }), false);
+  assert.equal(E.serverLdFlag({ ...ready, scope_contract: 'unknown' }), false);
   [{ ld_enabled: 'true' }, { ld_enabled: 1 }, {}, null, undefined].forEach((v) => assert.equal(E.serverLdFlag(v), false));
 });
 
@@ -48,7 +52,7 @@ test('gate and scope decisions fail closed', () => {
   assert.deepEqual(plain(E.decideScope('ld', 'disabled')), { action: 'blocked', requested: 'ld' });
   assert.deepEqual(plain(E.decideScope('all', 'disabled')), { action: 'blocked', requested: 'all' });
   assert.deepEqual(plain(E.decideScope('ld', 'pending')), { action: 'wait' });
-  assert.deepEqual(plain(E.decideScope('all', 'enabled')), { action: 'request', scope: 'all' });
+  assert.deepEqual(plain(E.decideScope('all', 'enabled')), { action: 'blocked', requested: 'all' });
 });
 
 test('API URLs encode every value', () => {
@@ -66,7 +70,7 @@ test('safeDecode tolerates stray percent signs', () => {
 });
 
 test('URL merging canonicalises policy and resets', () => {
-  const current = { search: 'x', event: 'ld', exclude_division: 'ndtceda', junk: 'z' };
+  const current = { search: 'x', event: 'ld', scope_contract: 'ld-v1', exclude_division: 'ndtceda', junk: 'z' };
   assert.deepEqual(plain(E.mergeUrlParams(current, {})), { search: 'x', event: 'ld', exclude_division: 'ndtceda' });
   assert.deepEqual(plain(E.mergeUrlParams(current, {}, ['event'])), { search: 'x', exclude_division: 'ndtceda' });
   assert.deepEqual(plain(E.mergeUrlParams(current, { event: 'policy' })), { search: 'x', exclude_division: 'ndtceda' });
@@ -89,17 +93,17 @@ test('normalisation keeps only in-scope, consistent results', () => {
   const raw = [policy(1), ld(1), policy(2, { division: 'ndtceda' })];
   assert.deepEqual(plain(E.normalizeResults(raw, 'policy', {}).results.map((r) => r.id)), ['p1', 'p2']);
   assert.deepEqual(plain(E.normalizeResults(raw, 'ld', {}).results.map((r) => r.id)), ['l1']);
-  assert.deepEqual(plain(E.normalizeResults(raw, 'all', {}).results.map((r) => r.id)), ['p1', 'l1', 'p2']);
+  assert.deepEqual(plain(E.normalizeResults(raw, 'all', {}).results.map((r) => r.id)), []);
   // old server without event field: policy-only scope accepts, LD/All reject
   const legacy = [{ id: 'old1', tag: 't', cite: 'c 2020', division: 'ndtceda' }];
   assert.equal(E.normalizeResults(legacy, 'policy', {}).results[0].event, 'policy');
   assert.equal(E.normalizeResults(legacy, 'ld', {}).results.length, 0);
   assert.equal(E.normalizeResults(legacy, 'all', {}).results.length, 0);
   // event/division disagreement is rejected
-  assert.equal(E.normalizeResults([ld(2, { division: 'hspolicy' })], 'all', {}).results.length, 0);
-  assert.equal(E.normalizeResults([policy(3, { division: 'hsld' })], 'all', {}).results.length, 0);
+  assert.equal(E.normalizeResults([ld(2, { division: 'hspolicy' })], 'ld', {}).results.length, 0);
+  assert.equal(E.normalizeResults([policy(3, { division: 'hsld' })], 'policy', {}).results.length, 0);
   assert.equal(E.normalizeResults([{ ...policy(4), event: undefined, division: 'hsld' }], 'policy', {}).results.length, 0);
-  assert.equal(E.normalizeResults([ld(6, { year: '25' }), ld(7, { division: undefined })], 'all', {}).results.length, 0);
+  assert.equal(E.normalizeResults([ld(6, { year: '25' }), ld(7, { division: undefined })], 'ld', {}).results.length, 0);
   // LD requires a valid occurrence id
   assert.equal(E.normalizeResults([ld(3, { occurrence_id: undefined })], 'ld', {}).results.length, 0);
   assert.equal(E.normalizeResults([ld(4, { occurrence_id: 'not-a-uuid' })], 'ld', {}).results.length, 0);
@@ -117,8 +121,8 @@ test('LD results never carry download or source links', () => {
 
 test('division exclusion: hspolicy excludes hsld, ndtceda excludes college only', () => {
   const raw = [policy(1), policy(2, { division: 'ndtceda' }), ld(1)];
-  assert.deepEqual(plain(E.normalizeResults(raw, 'all', { exclude_division: 'hspolicy' }).results.map((r) => r.id)), ['p2']);
-  assert.deepEqual(plain(E.normalizeResults(raw, 'all', { exclude_division: 'ndtceda' }).results.map((r) => r.id)), ['p1', 'l1']);
+  assert.deepEqual(plain(E.normalizeResults(raw, 'policy', { exclude_division: 'hspolicy' }).results.map((r) => r.id)), ['p2']);
+  assert.deepEqual(plain(E.normalizeResults(raw, 'policy', { exclude_division: 'ndtceda' }).results.map((r) => r.id)), ['p1']);
   assert.deepEqual(plain(E.normalizeResults(raw, 'ld', { exclude_division: 'hspolicy,ndtceda' }).results.map((r) => r.id)), []);
 });
 
@@ -131,17 +135,19 @@ test('card keys include scope, event and occurrence', () => {
 });
 
 test('card params mirror filters and pin the result event', () => {
-  const filters = E.buildFilterParams({ exclude_division: 'ndtceda', exclude_years: '18' }, 'all');
+  const filters = E.buildFilterParams({ exclude_division: 'ndtceda', exclude_years: '18' }, 'ld');
+  assert.throws(() => E.buildCardParams({ id: 'p', event: 'policy' }, filters));
   const params = E.buildCardParams({ id: 'l1', event: 'ld', occurrence_id: uuid(7) }, filters);
-  assert.deepEqual(plain(params), { event: 'ld', exclude_division: 'ndtceda', exclude_years: '18', id: 'l1', occurrence_id: uuid(7) });
+  assert.deepEqual(plain(params), { event: 'ld', scope_contract: 'ld-v1', exclude_division: 'ndtceda', exclude_years: '18', id: 'l1', occurrence_id: uuid(7) });
   const url = E.buildApiUrl('http://x', '/card', params);
-  assert.match(url, /^http:\/\/x\/card\?event=ld&exclude_division=ndtceda&exclude_years=18&id=l1&occurrence_id=/);
+  assert.match(url, /^http:\/\/x\/card\?event=ld&scope_contract=ld-v1&exclude_division=ndtceda&exclude_years=18&id=l1&occurrence_id=/);
   assert.equal('occurrence_id' in E.buildCardParams({ id: 'p', event: 'policy' }, { event: 'policy' }), false);
 });
 
 test('card validation rejects wrong-event and wrong-occurrence cards', () => {
   const ldResult = { id: 'l1', event: 'ld', occurrence_id: uuid(1) };
-  const good = { id: 'l1', event: 'ld', occurrence_id: uuid(1), division: 'hsld', year: '26', body: ['b'], download_url: 'u', s3_url: 's' };
+  const good = { ...ready, id: 'l1', event: 'ld', occurrence_id: uuid(1), division: 'hsld', year: '26', body: ['b'], download_url: 'u', s3_url: 's' };
+  assert.equal(E.validateCard({ ...good, scope_contract: undefined }, ldResult), undefined);
   const v = E.validateCard(good, ldResult);
   assert.equal(v.event, 'ld');
   assert.equal(v.download_url, undefined);
@@ -162,7 +168,8 @@ test('card validation rejects wrong-event and wrong-occurrence cards', () => {
 
 test('duplicate merging never crosses events', () => {
   const same = () => 1;
-  const results = E.normalizeResults([policy(1, { tag: 'T', cite: 'C 2020' }), ld(1, { tag: 'T', cite: 'C 2020' }), policy(2, { tag: 'T', cite: 'C 2020' })], 'all', {}).results;
+  const results = [policy(1), ld(1), policy(2)].map((row) =>
+    E.normalizeResults([{ ...row, tag: 'T', cite: 'C 2020' }], row.event, {}).results[0]);
   const merged = E.mergeDuplicateResults(results, same);
   assert.deepEqual(plain(merged.map((r) => r.id)), ['p1', 'l1']);
   assert.deepEqual(plain(merged[0].download_url), ['https://example.invalid/p1.docx', 'https://example.invalid/p2.docx']);
@@ -205,17 +212,19 @@ test('request tracker discards stale responses (search, scope change, back/forwa
 
 test('api service builds encoded /query and /card URLs (axios stubbed, no network)', () => {
   const calls = [];
-  const axios = { get: async (url) => { calls.push(url); return { data: url.includes('/card') ? { id: 'l1' } : { results: [], cursor: 5, ld_enabled: true } }; }, post: async () => { throw new Error('no post'); } };
+  const axios = { get: async (url) => { calls.push(url); return { data: url.includes('/card') ? { id: 'l1' } : { ...ready, results: [], cursor: 5 } }; }, post: async () => { throw new Error('no post'); } };
   const api = load('services/api.ts', { axios: { default: axios, ...axios }, '../lib/eventScope': E }, { NODE_ENV: 'development' });
   return Promise.all([
-    api.search('a&b #c', 0, { event: 'ld', exclude_division: 'hspolicy' }).then((r) => {
-      assert.equal(r.ld_enabled, true);
+    assert.rejects(api.search('a', 0, { event: 'all' })),
+    assert.rejects(api.getCard({ id: 'x', event: 'ld' })),
+    api.search('a&b #c', 0, { event: 'ld', scope_contract: 'ld-v1', exclude_division: 'hspolicy' }).then((r) => {
+      assert.equal(E.serverLdFlag(r), true);
       assert.equal(r.cursor, 5);
     }),
-    api.getCard({ id: 'l1', occurrence_id: uuid(1), event: 'ld', exclude_division: 'ndtceda' }),
+    api.getCard({ id: 'l1', occurrence_id: uuid(1), event: 'ld', scope_contract: 'ld-v1', exclude_division: 'ndtceda' }),
   ]).then(() => {
-    assert.equal(calls[0], 'http://localhost:5001/query?search=a%26b%20%23c&cursor=0&event=ld&exclude_division=hspolicy');
-    assert.equal(calls[1], `http://localhost:5001/card?id=l1&occurrence_id=${uuid(1)}&event=ld&exclude_division=ndtceda`);
+    assert.equal(calls[0], 'http://localhost:5001/query?search=a%26b%20%23c&cursor=0&event=ld&scope_contract=ld-v1&exclude_division=hspolicy');
+    assert.equal(calls[1], `http://localhost:5001/card?id=l1&occurrence_id=${uuid(1)}&event=ld&scope_contract=ld-v1&exclude_division=ndtceda`);
     passed += 1;
     console.log(`${passed} event-scope tests passed`);
   }).catch((e) => { console.error(e); process.exit(1); });
