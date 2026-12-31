@@ -7,7 +7,7 @@ type EventScopeControlProps = {
   disabled?: boolean;
 };
 
-/** All / Policy only / LD only selector. Only rendered when LD is enabled. */
+/** Policy only / LD only selector. Only rendered when LD is enabled. */
 const EventScopeControl = ({ value, onChange, disabled }: EventScopeControlProps) => (
   <div className={styles['event-scope']} role="radiogroup" aria-label="Event">
     {eventScopeOptions.map((option) => (

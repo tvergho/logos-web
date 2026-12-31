@@ -11,6 +11,7 @@ import {
 import useWindowSize from '../../lib/useWindowSize';
 
 type FiltersProps = {
+  isLd?: boolean,
   selectionRange: {
     startDate: Date,
     endDate: Date,
@@ -29,7 +30,7 @@ type FiltersProps = {
 }
 
 const Filters = ({
-  selectionRange, handleSelect, resetDate, onSideSelect, urlValues, onDivisionSelect, onYearSelect, onSchoolSelect, schools, resetSchools, togglePersonal,
+  isLd, selectionRange, handleSelect, resetDate, onSideSelect, urlValues, onDivisionSelect, onYearSelect, onSchoolSelect, schools, resetSchools, togglePersonal,
 }: FiltersProps) => {
   const [isFiltersShown, setIsFiltersShown] = useState(false);
   const { width } = useWindowSize();
@@ -82,71 +83,75 @@ const Filters = ({
     <>
       <button type="button" className={styles['filter-prompt']} onClick={() => setIsFiltersShown((i) => !i)}>toggle filters</button>
       <motion.div className={styles.filters} animate={{ height: isFiltersShown ? (width > 1200 ? 130 : (width < 600 ? 350 : 200)) : 0, overflow: isFiltersShown ? 'visible' : 'hidden' }}>
-        <div className={styles.filter}>
-          <h6>SIDE</h6>
-          <Multiselect
-            options={sideOptions}
-            displayValue="name"
-            selectedValues={urlValues.sides || [sideOptions[0], sideOptions[1]]}
-            style={{ multiselectContainer: { width: 200 }, inputField: { width: 50 }, chips: { background: 'rgb(0, 105, 62)' } }}
-            hidePlaceholder
-            emptyRecordMsg=""
-            placeholder=""
-            onSelect={onSideSelect}
-            onRemove={onSideSelect}
-          />
-        </div>
-        <div className={styles.filter}>
-          <h6>DIVISION</h6>
-          <Multiselect
-            options={divisionOptions}
-            displayValue="name"
-            selectedValues={urlValues.division || [divisionOptions[0], divisionOptions[1]]}
-            style={{ multiselectContainer: { width: 200 }, inputField: { width: 50, height: 28 }, chips: { display: 'none' } }}
-            hidePlaceholder
-            emptyRecordMsg=""
-            placeholder=""
-            onSelect={onDivisionSelect}
-            onRemove={onDivisionSelect}
-            showCheckbox
-            showArrow
-          />
-        </div>
-        <div className={styles.filter}>
-          <h6>YEAR</h6>
-          <Multiselect
-            options={yearOptions}
-            displayValue="name"
-            selectedValues={urlValues.year || [yearOptions[0], yearOptions[1]]}
-            style={{ multiselectContainer: { width: 100 }, inputField: { width: 50, height: 28 }, chips: { display: 'none' } }}
-            hidePlaceholder
-            emptyRecordMsg=""
-            placeholder=""
-            onSelect={onYearSelect}
-            onRemove={onYearSelect}
-            showCheckbox
-            showArrow
-          />
-        </div>
-        <div className={styles.filter}>
-          <div className={styles['filter-row']}>
-            <h6>SCHOOLS</h6>
-            <button type="button" onClick={resetSchools} className={styles.clear}>{urlValues.schools?.length === schools.length ? 'deselect all' : 'select all'}</button>
-          </div>
-          <Multiselect
-            options={schools}
-            displayValue="name"
-            selectedValues={urlValues.schools || schools}
-            style={{ multiselectContainer: { width: 200 }, inputField: { width: 50, height: 28 }, chips: { display: 'none' } }}
-            hidePlaceholder
-            emptyRecordMsg=""
-            placeholder=""
-            onSelect={onSchoolSelect}
-            onRemove={onSchoolSelect}
-            showCheckbox
-            showArrow
-          />
-        </div>
+        {isLd ? <div className={styles.filter}><h6>HIGH SCHOOL LD</h6><span>2026–27</span></div> : (
+          <>
+            <div className={styles.filter}>
+              <h6>SIDE</h6>
+              <Multiselect
+                options={sideOptions}
+                displayValue="name"
+                selectedValues={urlValues.sides || [sideOptions[0], sideOptions[1]]}
+                style={{ multiselectContainer: { width: 200 }, inputField: { width: 50 }, chips: { background: 'rgb(0, 105, 62)' } }}
+                hidePlaceholder
+                emptyRecordMsg=""
+                placeholder=""
+                onSelect={onSideSelect}
+                onRemove={onSideSelect}
+              />
+            </div>
+            <div className={styles.filter}>
+              <h6>DIVISION</h6>
+              <Multiselect
+                options={divisionOptions}
+                displayValue="name"
+                selectedValues={urlValues.division || [divisionOptions[0], divisionOptions[1]]}
+                style={{ multiselectContainer: { width: 200 }, inputField: { width: 50, height: 28 }, chips: { display: 'none' } }}
+                hidePlaceholder
+                emptyRecordMsg=""
+                placeholder=""
+                onSelect={onDivisionSelect}
+                onRemove={onDivisionSelect}
+                showCheckbox
+                showArrow
+              />
+            </div>
+            <div className={styles.filter}>
+              <h6>YEAR</h6>
+              <Multiselect
+                options={yearOptions}
+                displayValue="name"
+                selectedValues={urlValues.year || [yearOptions[0], yearOptions[1]]}
+                style={{ multiselectContainer: { width: 100 }, inputField: { width: 50, height: 28 }, chips: { display: 'none' } }}
+                hidePlaceholder
+                emptyRecordMsg=""
+                placeholder=""
+                onSelect={onYearSelect}
+                onRemove={onYearSelect}
+                showCheckbox
+                showArrow
+              />
+            </div>
+            <div className={styles.filter}>
+              <div className={styles['filter-row']}>
+                <h6>SCHOOLS</h6>
+                <button type="button" onClick={resetSchools} className={styles.clear}>{urlValues.schools?.length === schools.length ? 'deselect all' : 'select all'}</button>
+              </div>
+              <Multiselect
+                options={schools}
+                displayValue="name"
+                selectedValues={urlValues.schools || schools}
+                style={{ multiselectContainer: { width: 200 }, inputField: { width: 50, height: 28 }, chips: { display: 'none' } }}
+                hidePlaceholder
+                emptyRecordMsg=""
+                placeholder=""
+                onSelect={onSchoolSelect}
+                onRemove={onSchoolSelect}
+                showCheckbox
+                showArrow
+              />
+            </div>
+          </>
+        )}
         <div className={`${styles.filter} ${styles['range-container']}`}>
           <div className={styles['filter-row']}>
             <h6 className={styles.range}>DATE</h6>
