@@ -5,9 +5,9 @@ export const sideOptions = [
 export type SideOption = typeof sideOptions[number];
 
 export const divisionOptions = [
-  { name: 'College', value: 'ndtceda', id: 1 },
-  { name: 'High School', value: 'hspolicy', id: 2 },
-  // { name: 'Open Evidence', value: 'open-ev', id: 3 },
+  { name: 'College Policy', value: 'ndtceda', id: 1 },
+  { name: 'High School Policy', value: 'hspolicy', id: 2 },
+  { name: 'High School LD', value: 'hsld', id: 3 },
 ];
 export type DivisionOption = typeof divisionOptions[number];
 

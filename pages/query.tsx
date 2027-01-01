@@ -7,19 +7,20 @@ import { RangeKeyDict } from 'react-date-range';
 import { useRouter } from 'next/router';
 import { format } from 'date-fns';
 import Link from 'next/link';
-import mixpanel from 'mixpanel-browser';
-import { useSession } from 'next-auth/react';
+import {
+  scopeFor, Plan, readPage, all, policy, contract,
+} from '../lib/divisions';
 import StyleSelect from '../components/StyleSelect';
 import {
-  InputBox, SearchResults, CardDetail, Filters, EventScopeControl,
+  InputBox, SearchResults, CardDetail, Filters,
 } from '../components/query';
 import * as apiService from '../services/api';
 import {
-  EventScope, ScopedResult, parseEventParam, isLdBuildEnabled, serverLdFlag, ldGate, decideScope, scopeNeedsLd, mergeUrlParams,
-  buildFilterParams, scopeKey, normalizeResults, cardKey, buildCardParams, validateCard, analyticsProps, createRequestTracker, appendPage, safeDecode, asUrlList, UrlKey,
+  ScopedResult, isLdBuildEnabled, serverLdFlag, mergeUrlParams,
+  cardKey, validateCard, createRequestTracker, safeDecode, asUrlList, UrlKey,
 } from '../lib/eventScope';
 import {
-  SideOption, sideOptions, divisionOptions, DivisionOption, yearOptions, YearOption, SchoolOption,
+  SideOption, sideOptions, yearOptions, YearOption, SchoolOption,
 } from '../lib/constants';
 
 // Next inlines this exact expression at build time.
@@ -27,105 +28,80 @@ const LD_BUILD_ENABLED = isLdBuildEnabled(process.env.NEXT_PUBLIC_ISOLATED_LD);
 
 type SearchContext = {
   generation: number;
-  query: string;
-  scope: EventScope;
-  filterParams: Record<string, string | number>;
-  scopeKey: string;
+  text: string;
+  plan: Plan;
+  route: string;
+  snapshot?: string;
+  seen: Set<string>;
 };
 
-type Selection = { result: ScopedResult; key: string; scope: EventScope };
-
 const QueryPage = () => {
-  const [query, setQuery] = useState(''); // current user input in the search box
-  const [citeSearch, setCiteSearch] = useState(''); // current user input in the cite box
-  const [results, setResults] = useState<Array<ScopedResult>>([]); // results returned from the search API, filtered to the scope
-  const [cards, setCards] = useState<Record<string, any>>({}); // map of card keys (scope|event|id|occurrence) to retrieved cards
-  const [cardErrors, setCardErrors] = useState<Record<string, string>>({});
-  const [selected, setSelected] = useState<Selection | null>(null);
-  const [loading, setLoading] = useState(false);
-  const nextPage = useRef<number | null>(null);
-  const [failed, setFailed] = useState<false | 'busy' | 'error'>(false);
-  const [retry, setRetry] = useState(0);
-  const [expired, setExpired] = useState(false);
-  const ldSelection = useRef(0);
-  // Readiness is independent of Policy responses.
-  const [serverLd, setServerLd] = useState<boolean | undefined>(undefined);
-  const [blockedScope, setBlockedScope] = useState<EventScope | null>(null);
-  const tracker = useRef(createRequestTracker());
-  const context = useRef<SearchContext | null>(null);
-  const inflightCursor = useRef<number | null>(null);
-  const [schools, setSchools] = useState<Array<SchoolOption>>([]); // list of schoools returned from the API
   const router = useRouter();
   const { query: routerQuery } = router;
   const {
-    search: urlSearch, start_date, end_date, exclude_sides, exclude_division, exclude_years, exclude_schools, cite_match, use_personal,
+    search: urlSearch, start_date, end_date, exclude_sides, exclude_years, exclude_schools, cite_match,
   } = routerQuery;
-  const scope = parseEventParam(routerQuery.event);
-  const gate = ldGate(LD_BUILD_ENABLED, serverLd);
-  const decision = decideScope(scope, gate);
-
-  const { data: session, status } = useSession();
-  const routeKey = JSON.stringify([scopeKey(buildFilterParams(routerQuery, scope)), urlSearch, status]);
+  const [query, setQuery] = useState('');
+  const [citeSearch, setCiteSearch] = useState('');
+  const [results, setResults] = useState<ScopedResult[]>([]);
+  const [cards, setCards] = useState<Record<string, any>>({});
+  const [cardErrors, setCardErrors] = useState<Record<string, string>>({});
+  const [selected, setSelected] = useState<{ result: ScopedResult; key: string } | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [nextPage, setNextPage] = useState<number | null>(null);
+  const [failed, setFailed] = useState<false | 'busy' | 'unavailable' | 'expired' | 'error'>(false);
+  const [retry, setRetry] = useState(0);
+  const [serverLd, setServerLd] = useState<boolean | undefined>(undefined);
+  const [schools, setSchools] = useState<SchoolOption[]>([]);
+  const tracker = useRef(createRequestTracker());
+  const context = useRef<SearchContext | null>(null);
+  const inflight = useRef(false);
+  const selectionId = useRef(0);
+  // In a Policy-only build, a plain search never asks for LD.
+  const queryScope = !LD_BUILD_ENABLED && routerQuery.event === undefined
+    && routerQuery.divisions === undefined ? { ...routerQuery, event: 'policy' } : routerQuery;
+  const plan = scopeFor(queryScope, LD_BUILD_ENABLED && serverLd === true);
+  const pending = LD_BUILD_ENABLED && serverLd === undefined && plan.selected.includes('hsld') && !plan.incompatible;
+  const explicitLd = !!routerQuery.event || !!routerQuery.divisions;
+  const blocked = !plan.active.length || (plan.unavailable && explicitLd && !plan.incompatible);
+  const routeKey = JSON.stringify([plan.params, plan.selected, urlSearch, pending, blocked, retry]);
   const [currentRoute, setCurrentRoute] = useState('');
-  const incompatible = scope === 'ld' && (!!exclude_sides || !!exclude_schools || !!use_personal
-    || String(exclude_division || '').split(',').some((d) => d === 'hspolicy' || d === 'hsld')
-    || String(exclude_years || '').split(',').includes('26'));
-  const isCurrent = !incompatible && currentRoute === routeKey && decision.action === 'request';
-
+  const isCurrent = currentRoute === routeKey && !pending && !blocked;
   const excludedSchoolNames = new Set(String(exclude_schools || '').split(','));
-  // set the initial value of the filters based on the URL
-  const urlSelectedSides = sideOptions.filter((side) => { return !exclude_sides?.includes(side.name); });
-  const urlSelectedDivision = divisionOptions.filter((division) => { return !exclude_division?.includes(division.value); });
-  const urlSelectedYears = yearOptions.filter((year) => { return !exclude_years?.includes(year.name); });
-  const urlSelectedSchools = schools.filter((school) => { return !excludedSchoolNames.has(school.name); });
-
+  const urlSelectedSides = sideOptions.filter((side) => !exclude_sides?.includes(side.name));
+  const urlSelectedYears = yearOptions.filter((year) => !exclude_years?.includes(year.name));
+  const urlSelectedSchools = schools.filter((school) => !excludedSchoolNames.has(school.name));
   const [dateRange, setDateRange] = useState({
-    startDate: new Date(),
-    endDate: new Date(),
-    key: 'selection',
+    startDate: new Date(), endDate: new Date(), key: 'selection',
   });
 
-  /**
-   * Load the list of schools from the API on page load.
-   */
   useEffect(() => {
-    apiService.getSchools().then((schools) => {
-      const { colleges } = schools;
-      setSchools(colleges.map((college: string, i: number) => ({ name: college, id: i })));
+    apiService.getSchools().then(({ colleges }) => {
+      setSchools(colleges.map((name: string, id: number) => ({ name, id })));
     }).catch(() => setSchools([]));
+  }, []);
+
+  useEffect(() => {
     if (!LD_BUILD_ENABLED) return undefined;
     let active = true;
     apiService.getEvents().then((data) => {
-      if (active) setServerLd(serverLdFlag(data));
+      if (active) setServerLd(data?.contract === contract && serverLdFlag(data));
     }).catch(() => { if (active) setServerLd(false); });
     return () => { active = false; };
-  }, []);
+  }, [retry]);
 
-  useEffect(() => {
-    if (!process.env.NEXT_PUBLIC_MIXPANEL_KEY || scopeNeedsLd(parseEventParam(new URLSearchParams(window.location.search).getAll('event')))) return;
-    mixpanel.track('Page View', {
-      page: 'Home',
-    });
-  }, []);
-
-  /**
-    * Updates the specified fields or remove them from the URL.
-    * Will trigger a new search if the query is different from the last query.
-    */
   const updateUrl = (params: Partial<Record<UrlKey, string | undefined>>, reset?: string[]) => {
-    const query = mergeUrlParams(routerQuery, params, reset);
-    router.push({
-      pathname: '/query',
-      query,
-    });
-    // LD and All searches are never sent to external analytics
-    const props = analyticsProps(query);
-    if (process.env.NEXT_PUBLIC_MIXPANEL_KEY && props && scope === 'policy') mixpanel.track('Search', props);
+    const next = mergeUrlParams(routerQuery, params, reset);
+    // Preserve explicit legacy Policy scope when changing another filter.
+    if (routerQuery.event === 'policy' && !next.divisions) next.event = 'policy';
+    router.push({ pathname: '/query', query: next });
   };
 
-  /**
-    * Updates the date range and triggers a new search.
-    */
+  const choose = (values: string[]) => {
+    if (!values.length) return;
+    updateUrl({ divisions: values.join(',') }, ['exclude_division', 'event']);
+  };
+
   const handleSelect = (ranges: RangeKeyDict) => {
     if (urlSearch || cite_match) {
       if ((ranges.selection.endDate?.getTime() || 0) - (ranges.selection.startDate?.getTime() || 0) !== 0) {
@@ -168,207 +144,157 @@ const QueryPage = () => {
   };
 
   const onSearch = async () => {
-    if (query) {
+    if (query.trim()) {
       updateUrl({ search: encodeURI(query.trim()) });
     } else if (query === '') {
       updateUrl({}, ['search']);
     }
   };
 
-  /**
-   * Requests one page for the given search context. Responses from a superseded
-   * context (new search, filter or scope change, back/forward) are discarded.
-   */
-  const searchRequest = (ctx: SearchContext, c: number, replaceResults: boolean) => {
-    setLoading(true);
-    inflightCursor.current = c;
-    apiService.search(ctx.query, c, {
-      ...ctx.filterParams,
-      ...!!(ctx.scope === 'policy' && session && session.accessToken) && { access_token: session.accessToken as string },
-    }).then((response) => {
-      if (!tracker.current.isCurrent(ctx.generation)) return;
-      inflightCursor.current = null;
-      const serverFlag = serverLdFlag(response);
-      if (ctx.scope === 'ld') setServerLd(serverFlag);
-      setLoading(false);
+  const discard = (reason: 'expired' | 'unavailable') => {
+    tracker.current.next();
+    selectionId.current += 1;
+    context.current = null;
+    inflight.current = false;
+    setNextPage(null);
+    setResults([]);
+    setCards({});
+    setCardErrors({});
+    setSelected(null);
+    setLoading(false);
+    setFailed(reason);
+  };
 
-      // fail closed: never display an LD/All response the server did not confirm
-      if (scopeNeedsLd(ctx.scope) && (!LD_BUILD_ENABLED || !serverFlag)) {
-        setResults([]);
-        setBlockedScope(ctx.scope);
+  const searchRequest = async (ctx: SearchContext, cursor: number) => {
+    inflight.current = true;
+    setLoading(true);
+    try {
+      const data = await apiService.search(ctx.text, cursor, { ...ctx.plan.params, snapshot: ctx.snapshot });
+      if (!tracker.current.isCurrent(ctx.generation)) return;
+      const page = readPage(data, ctx.plan, cursor, ctx.snapshot);
+      if (page.results.some((item) => ctx.seen.has(item.occurrence_id || ''))) {
+        discard('expired');
         return;
       }
-
-      const { results: page } = normalizeResults(response.results, ctx.scope, routerQuery);
-      if (replaceResults) setResults(page);
-      else setResults((prev) => appendPage(prev, page));
-      nextPage.current = response.cursor > c ? response.cursor : null;
-    }).catch((error) => {
+      ctx.snapshot = page.snapshot;
+      page.results.forEach((item) => ctx.seen.add(item.occurrence_id || ''));
+      setResults((prev) => (cursor ? [...prev, ...page.results] : page.results));
+      setNextPage(page.next);
+    } catch (error) {
       if (!tracker.current.isCurrent(ctx.generation)) return;
-      inflightCursor.current = null;
-      setLoading(false);
-      if (scopeNeedsLd(ctx.scope) && [403, 503].includes(error.response?.status)) {
-        setServerLd(false);
-      } else {
-        setFailed(ctx.scope === 'ld' && error.response?.status === 429 ? 'busy' : 'error');
+      const code = (error as any).response?.status;
+      if (code === 409) discard('expired');
+      else if (ctx.plan.active.includes('hsld') && code !== 429) discard('unavailable');
+      else {
+        setNextPage(null);
+        setFailed(code === 429 ? 'busy' : 'error');
       }
-    });
+    } finally {
+      if (tracker.current.isCurrent(ctx.generation)) {
+        inflight.current = false;
+        setLoading(false);
+      }
+    }
   };
 
   const loadMore = async () => {
     const ctx = context.current;
-    if (!ctx || decision.action !== 'request' || ctx.scope !== scope || !tracker.current.isCurrent(ctx.generation) || inflightCursor.current !== null) return;
-    if ((ctx.query && ctx.query.length > 0) || cite_match) {
-      if (nextPage.current !== null) searchRequest(ctx, nextPage.current, false);
-    }
+    if (ctx && isCurrent && nextPage !== null && !inflight.current) await searchRequest(ctx, nextPage);
   };
 
-  // triggered for any changes in the URL, and when the LD gate resolves
   useEffect(() => {
-    if (status === 'loading' || !router.isReady) return;
-    const generation = tracker.current.next(); // invalidates any in-flight request
-    inflightCursor.current = null;
-    const searchText = safeDecode(urlSearch as string || '');
-    const hasSearch = (urlSearch && urlSearch.length > 0) || cite_match;
-
-    setQuery(searchText);
-    setCiteSearch(cite_match as string || '');
-    nextPage.current = null;
-    setFailed(false);
-    setExpired(false);
-    setSelected(null);
+    if (!router.isReady) return;
+    const generation = tracker.current.next();
+    const text = safeDecode(String(urlSearch || ''));
+    selectionId.current += 1;
+    inflight.current = false;
+    context.current = null;
+    setCurrentRoute(routeKey);
+    setQuery(text);
+    setCiteSearch(String(cite_match || ''));
+    setNextPage(null);
     setResults([]);
+    setSelected(null);
     setCards({});
     setCardErrors({});
-    setCurrentRoute(routeKey);
-
-    // update the date range based on changes to the URL
-    if (start_date && end_date && Number.isFinite(Date.parse(String(start_date))) && Number.isFinite(Date.parse(String(end_date)))) {
-      const start = new Date(start_date as string);
-      const end = new Date(end_date as string);
-      start.setUTCHours(12, 0, 0, 0);
-      end.setUTCHours(12, 0, 0, 0);
-
-      setDateRange((prev) => {
-        return {
-          ...prev,
-          startDate: start,
-          endDate: end,
-        };
-      });
-    } else {
-      setDateRange({ startDate: new Date(), endDate: new Date(), key: 'selection' });
-    }
-
-    if (decision.action !== 'request') {
-      context.current = null;
-      setSelected(null);
-      setResults([]);
-      setLoading(decision.action === 'wait' && !!hasSearch);
-      setBlockedScope(decision.action === 'blocked' ? decision.requested : null);
-      return;
-    }
-
-    setBlockedScope(null);
-    const filterParams = buildFilterParams(routerQuery, scope);
-    const ctx: SearchContext = {
-      generation, query: searchText, scope, filterParams, scopeKey: scopeKey(filterParams),
+    setFailed(false);
+    setLoading(pending);
+    const start = new Date(String(start_date));
+    const end = new Date(String(end_date));
+    if (Number.isFinite(start.getTime()) && Number.isFinite(end.getTime())) {
+      start.setUTCHours(12);
+      end.setUTCHours(12);
+      setDateRange({ startDate: start, endDate: end, key: 'selection' });
+    } else setDateRange({ startDate: new Date(), endDate: new Date(), key: 'selection' });
+    if (pending || blocked) return;
+    const ctx = {
+      generation, text, plan, route: routeKey, seen: new Set<string>(),
     };
     context.current = ctx;
-    if (incompatible) {
-      context.current = null;
-      setLoading(false);
-      return;
-    }
-    if (hasSearch) {
-      searchRequest(ctx, 0, true);
-    } else {
-      setResults([]);
-      setLoading(false);
-    }
-  }, [routeKey, router.isReady, decision.action, incompatible, retry]);
+    if (text || cite_match) searchRequest(ctx, 0);
+  }, [routeKey, router.isReady]);
 
-  const keyFor = useCallback((result: ScopedResult) => cardKey(context.current?.scopeKey || '', result), [results]);
+  const keyFor = useCallback((result: ScopedResult) => cardKey(routeKey, result), [routeKey]);
+
+  const allowedDivision = (division: string) => plan.active.includes(division)
+    || (plan.params.use_personal === 'true' && division === 'personal');
 
   const getCard = async (result: ScopedResult) => {
     const ctx = context.current;
-    if (!ctx || decision.action !== 'request' || ctx.scope !== scope || result.event !== ctx.scope) return;
-    const key = cardKey(ctx.scopeKey, result);
-    if (result.event === 'policy' && cards[key]) return;
-    // an LD card is only fetched while LD is enabled, and only by occurrence
-    if (result.event === 'ld' && (gate !== 'enabled' || !result.occurrence_id)) return;
-    const selection = ldSelection.current;
-    const valid = () => tracker.current.isCurrent(ctx.generation)
-      && (result.event === 'policy' || selection === ldSelection.current);
+    if (!ctx || !isCurrent || ctx.route !== routeKey || !allowedDivision(result.division || '')) return;
+    const key = keyFor(result);
+    const selection = selectionId.current;
+    const valid = () => tracker.current.isCurrent(ctx.generation) && selection === selectionId.current;
     try {
-      const data = await apiService.getCard(buildCardParams(result, ctx.filterParams));
+      const params = { ...ctx.plan.params, id: result.id, occurrence_id: result.occurrence_id };
+      const data = await apiService.getCard(params);
       if (!valid()) return;
       const card = validateCard(data, result);
-      if (card) {
-        setCards((c) => ({ ...c, [key]: card }));
-      } else {
-        if (result.event === 'ld' && !serverLdFlag(data)) setServerLd(false);
-        setCardErrors((e) => ({ ...e, [key]: 'This card could not be loaded for the selected event.' }));
-      }
+      if (!card || (card.division || 'personal') !== result.division) discard('expired');
+      else setCards({ [key]: { ...card, division: result.division } });
     } catch (e) {
       if (!valid()) return;
-      const statusCode = (e as any).response?.status;
-      if (result.event === 'ld' && statusCode === 404) {
-        // A withdrawn document may have multiple results. Discard this entire snapshot.
-        tracker.current.next();
-        context.current = null;
-        nextPage.current = null;
-        inflightCursor.current = null;
-        setResults([]);
-        setCards({});
-        setCardErrors({});
-        setSelected(null);
-        setLoading(false);
-        setFailed(false);
-        setExpired(true);
-        return;
-      }
-      if (result.event === 'ld' && [403, 503].includes(statusCode)) setServerLd(false);
-      setCardErrors((errors) => ({ ...errors, [key]: 'This card could not be loaded.' }));
+      const code = (e as any).response?.status;
+      if (code === 404) discard('expired');
+      else if (result.event === 'ld' && [403, 503].includes(code)) discard('unavailable');
+      else setCardErrors({ [key]: 'Card unavailable. Select it again to retry.' });
     }
   };
 
+  // Use a fragment so opening a card never changes the query or sends the
+  // occurrence to the web host. Revalidate the selected occurrence on Back.
+  const fragment = router.asPath.split('#')[1] || '';
   const onSelect = (result: ScopedResult) => {
-    const ctx = context.current;
-    if (!ctx || decision.action !== 'request' || ctx.scope !== scope || result.event !== ctx.scope) return;
-    const key = cardKey(ctx.scopeKey, result);
-    if (result.event === 'ld') {
-      ldSelection.current += 1;
-      setCards({});
-      setCardErrors((prev) => ({ ...prev, [key]: '' }));
-    }
-    setSelected({ result, key, scope: ctx.scope });
+    const hash = new URLSearchParams({
+      card: result.id, occurrence: result.occurrence_id || '', division: result.division || '',
+    }).toString();
+    if (hash === fragment) getCard(result);
+    else router.push(`${router.asPath.split('#')[0]}#${hash}`, undefined, { scroll: false });
   };
 
   useEffect(() => {
-    if (selected) {
-      getCard(selected.result);
-    }
-  }, [selected]);
-
-  const onEventSelect = (next: EventScope) => {
-    if (next === 'policy') updateUrl({}, ['event']);
-    else updateUrl({ event: next }, ['exclude_sides', 'exclude_schools', 'exclude_division', 'exclude_years', 'use_personal']);
-  };
+    selectionId.current += 1;
+    setSelected(null);
+    setCards({});
+    setCardErrors({});
+    if (!isCurrent || !fragment || !context.current || failed) return;
+    const link = new URLSearchParams(fragment);
+    const id = link.get('card');
+    const occurrence = link.get('occurrence');
+    const division = link.get('division');
+    if (!id || !occurrence || !division || !allowedDivision(division)) return;
+    const result: ScopedResult = {
+      id, occurrence_id: occurrence, division, tag: '', cite: '', event: division === 'hsld' ? 'ld' : 'policy',
+    };
+    setSelected({ result, key: keyFor(result) });
+    getCard(result);
+  }, [fragment, isCurrent, routeKey]);
 
   const onSideSelect = (sides: SideOption[]) => {
     if (sides.length === 1) {
       updateUrl({ exclude_sides: sideOptions.filter((opt) => !sides.find((side) => side.value === opt.value)).map((opt) => opt.name).join('') });
     } else if (sides.length === 2) {
       updateUrl({}, ['exclude_sides']);
-    }
-  };
-
-  const onDivisionSelect = (divisions: DivisionOption[]) => {
-    if (divisions.length < divisionOptions.length) {
-      updateUrl({ exclude_division: divisionOptions.filter((opt) => !divisions.find((div) => div.value === opt.value)).map((opt) => opt.value).join(',') });
-    } else {
-      updateUrl({}, ['exclude_division']);
     }
   };
 
@@ -390,19 +316,21 @@ const QueryPage = () => {
 
   const onCiteSearch = (citeSearch: string) => {
     if (citeSearch.length > 0) {
-      updateUrl({ cite_match: citeSearch, search: query });
+      updateUrl({ cite_match: citeSearch, search: encodeURI(query.trim()) });
     } else {
       updateUrl({}, ['cite_match']);
     }
   };
 
-  const togglePersonal = () => {
-    if (use_personal === 'true') {
-      updateUrl({ }, ['use_personal']);
-    } else {
-      updateUrl({ use_personal: 'true' });
-    }
+  const clearConflicts = () => {
+    const years = String(exclude_years || '').split(',').filter((year) => year && year !== '26');
+    const reset = ['exclude_sides', 'exclude_schools', 'use_personal'];
+    if (!years.length) reset.push('exclude_years');
+    updateUrl({ exclude_years: years.join(',') }, reset);
   };
+
+  const available = LD_BUILD_ENABLED && serverLd !== false ? all : policy;
+  const checkedValues = plan.selected.filter((d) => available.includes(d));
 
   return (
     <>
@@ -428,58 +356,53 @@ const QueryPage = () => {
             citeValue={citeSearch}
           />
           <Filters
-            isLd={scope === 'ld'}
+            divisions={checkedValues}
+            available={available}
+            onDivisionSelect={choose}
+            isLd={plan.selected.length === 1 && plan.selected[0] === 'hsld'}
             selectionRange={dateRange}
             handleSelect={handleSelect}
             resetDate={resetDate}
             onSideSelect={onSideSelect}
             urlValues={{
-              sides: urlSelectedSides, division: urlSelectedDivision, year: urlSelectedYears, schools: urlSelectedSchools,
+              sides: urlSelectedSides, year: urlSelectedYears, schools: urlSelectedSchools,
             }}
-            onDivisionSelect={onDivisionSelect}
             onYearSelect={onYearSelect}
             onSchoolSelect={onSchoolSelect}
             schools={schools}
             resetSchools={resetSchools}
-            togglePersonal={togglePersonal}
           />
         </div>
 
-        {LD_BUILD_ENABLED && gate === 'enabled' && (
-          <EventScopeControl value={scope} onChange={onEventSelect} />
-        )}
-        {scope === 'ld' && decision.action === 'request' && (
-          <p className="event-notice">High school LD · December 15, 2026 snapshot · Side and school unavailable</p>
-        )}
-        {scopeNeedsLd(scope) && decision.action === 'wait' && (
-          <p className="event-notice">Checking LD availability…</p>
-        )}
-        {(decision.action === 'blocked' || blockedScope) && (
-          <p className="event-notice" role="alert">
-            {(blockedScope || scope) === 'ld' ? 'LD' : 'All-event'} search isn&apos;t available right now. No results are shown.
-            <button type="button" onClick={() => onEventSelect('policy')}>Search policy only</button>
-          </p>
-        )}
-
-        {incompatible && decision.action === 'request' && (
-          <p className="event-notice" role="alert">
-            These filters are unavailable for high school LD in 2026–27.
-            <button type="button" onClick={() => onEventSelect('ld')}>Clear incompatible filters</button>
-          </p>
-        )}
-        {failed && (
-          <p className="event-notice" role="alert">
-            {failed === 'busy' ? 'LD search is busy. Try again in a few seconds.' : 'Search failed.'}
+        {pending && <p className="event-notice" role="status">Checking LD availability…</p>}
+        {!pending && plan.incompatible && (
+          <p className="event-notice" role="status">
+            {plan.active.length ? 'Showing Policy only.' : 'No matching division.'}
             {' '}
-            <button type="button" onClick={() => setRetry((n) => n + 1)}>Retry</button>
+            LD covers 2026–27 only. School, side and personal filters apply to Policy.
+            <button type="button" onClick={clearConflicts}>Clear conflicting filters</button>
           </p>
         )}
-        {isCurrent && expired && (
+        {!pending && ((!plan.incompatible && (blocked || plan.unavailable)) || failed) && (
           <p className="event-notice" role="alert">
-            This LD card is no longer available. <button type="button" onClick={() => setRetry((n) => n + 1)}>Refresh results</button>
+            {!plan.selected.length && 'Invalid division selection.'}
+            {plan.unavailable && !failed && (blocked ? 'LD unavailable. No results shown.' : 'LD unavailable. Showing Policy only.')}
+            {failed === 'busy' && (results.length ? 'Search is busy. Results are incomplete.' : 'Search is busy. Try again shortly.')}
+            {failed === 'unavailable' && 'Search is unavailable. No results shown.'}
+            {failed === 'expired' && 'These results have changed. Refresh to see current cards.'}
+            {failed === 'error' && 'Search interrupted. Results may be incomplete.'}
+            <button type="button"
+              onClick={async () => {
+                if (fragment) await router.replace(router.asPath.split('#')[0], undefined, { scroll: false });
+                if (LD_BUILD_ENABLED) setServerLd(undefined);
+                setRetry((n) => n + 1);
+              }}
+            >Retry
+            </button>
+            {(blocked || plan.active.includes('hsld')) && <button type="button" onClick={() => choose(policy)}>Search Policy only</button>}
           </p>
         )}
-        {isCurrent && urlSearch && !loading && !failed && !expired && !results.length && (
+        {isCurrent && (urlSearch || cite_match) && !loading && !failed && !results.length && (
           <p className="event-notice" role="status">No results for this search and filter selection.</p>
         )}
         <div className="page-row search-content">
@@ -489,16 +412,15 @@ const QueryPage = () => {
             onSelect={onSelect}
             cards={cards}
             keyFor={keyFor}
-            getCard={getCard}
+            hasMore={nextPage !== null}
+            selectedKey={selected?.key}
             loadMore={loadMore}
-            showBadges={LD_BUILD_ENABLED && gate === 'enabled'}
           />
           <CardDetail
             card={isCurrent && selected ? cards[selected.key] : undefined}
             error={isCurrent && selected ? cardErrors[selected.key] : undefined}
             event={selected?.result.event}
-            showBadge={LD_BUILD_ENABLED && gate === 'enabled'}
-            downloadUrls={selected && selected.result.event === 'policy' && selected.result.download_url ? asUrlList(selected.result.download_url) : undefined}
+            downloadUrls={selected && selected.result.event === 'policy' && cards[selected.key]?.download_url ? asUrlList(cards[selected.key].download_url) : undefined}
           />
         </div>
       </div>

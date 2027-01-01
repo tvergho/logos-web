@@ -6,11 +6,14 @@ import Multiselect from 'multiselect-react-dropdown';
 import { motion } from 'framer-motion';
 import styles from './styles.module.scss';
 import {
-  sideOptions, SideOption, divisionOptions, DivisionOption, yearOptions, YearOption, SchoolOption,
+  sideOptions, SideOption, divisionOptions, yearOptions, YearOption, SchoolOption,
 } from '../../lib/constants';
 import useWindowSize from '../../lib/useWindowSize';
 
 type FiltersProps = {
+  available: string[],
+  divisions: string[],
+  onDivisionSelect: (selected: string[]) => void,
   isLd?: boolean,
   selectionRange: {
     startDate: Date,
@@ -22,18 +25,18 @@ type FiltersProps = {
   resetSchools: () => void,
   onSideSelect: (selected: SideOption[]) => void,
   urlValues: {[key: string]: any},
-  onDivisionSelect: (selected: DivisionOption[]) => void,
   onYearSelect: (selected: YearOption[]) => void,
   onSchoolSelect: (selected: SchoolOption[]) => void,
   schools: SchoolOption[],
-  togglePersonal: () => void
 }
 
 const Filters = ({
-  isLd, selectionRange, handleSelect, resetDate, onSideSelect, urlValues, onDivisionSelect, onYearSelect, onSchoolSelect, schools, resetSchools, togglePersonal,
+  available, divisions, onDivisionSelect, isLd, selectionRange, handleSelect, resetDate, onSideSelect, urlValues, onYearSelect, onSchoolSelect, schools, resetSchools,
 }: FiltersProps) => {
   const [isFiltersShown, setIsFiltersShown] = useState(false);
   const { width } = useWindowSize();
+  const options = divisionOptions.filter(({ value }) => available.includes(value));
+  const pairs = options.length === 3 ? [[options[0], options[1]], [options[0], options[2]], [options[1], options[2]]] : [];
 
   /**
    * Toggle visibility of the calendar element programatically (since the package doesn't support this functionality natively).
@@ -81,8 +84,29 @@ const Filters = ({
 
   return (
     <>
-      <button type="button" className={styles['filter-prompt']} onClick={() => setIsFiltersShown((i) => !i)}>toggle filters</button>
-      <motion.div className={styles.filters} animate={{ height: isFiltersShown ? (width > 1200 ? 130 : (width < 600 ? 350 : 200)) : 0, overflow: isFiltersShown ? 'visible' : 'hidden' }}>
+      <button type="button" className={styles['filter-prompt']} onClick={() => setIsFiltersShown((i) => !i)} aria-expanded={isFiltersShown}>{isFiltersShown ? 'Close filters' : 'More filters'}</button>
+      <motion.div
+        hidden={!isFiltersShown}
+        className={styles.filters}
+        animate={{ height: isFiltersShown ? (width > 1200 ? 130 : (width < 600 ? 350 : 200)) : 0, overflow: isFiltersShown ? 'visible' : 'hidden' }}
+      >
+        <div className={styles.filter}>
+          <h6><label htmlFor="division-filter">DIVISION</label></h6>
+          <select
+            id="division-filter"
+            className={styles.division}
+            value={divisions.join(',')}
+            onChange={(e) => onDivisionSelect(e.target.value.split(','))}
+          >
+            {!divisions.length && <option value="" disabled>Select a division</option>}
+            <option value={available.join(',')}>All divisions</option>
+            {options.map(({ name, value }) => <option key={value} value={value}>{name}</option>)}
+            {pairs.map((pair) => {
+              const value = pair.map((d) => d.value).join(',');
+              return <option key={value} value={value}>{pair[1].value === 'hsld' ? `${pair[0].name} + LD` : 'Both Policy divisions'}</option>;
+            })}
+          </select>
+        </div>
         {isLd ? <div className={styles.filter}><h6>HIGH SCHOOL LD</h6><span>2026–27</span></div> : (
           <>
             <div className={styles.filter}>
@@ -97,22 +121,6 @@ const Filters = ({
                 placeholder=""
                 onSelect={onSideSelect}
                 onRemove={onSideSelect}
-              />
-            </div>
-            <div className={styles.filter}>
-              <h6>DIVISION</h6>
-              <Multiselect
-                options={divisionOptions}
-                displayValue="name"
-                selectedValues={urlValues.division || [divisionOptions[0], divisionOptions[1]]}
-                style={{ multiselectContainer: { width: 200 }, inputField: { width: 50, height: 28 }, chips: { display: 'none' } }}
-                hidePlaceholder
-                emptyRecordMsg=""
-                placeholder=""
-                onSelect={onDivisionSelect}
-                onRemove={onDivisionSelect}
-                showCheckbox
-                showArrow
               />
             </div>
             <div className={styles.filter}>
