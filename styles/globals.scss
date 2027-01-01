@@ -147,3 +147,14 @@ a {
     min-height: 320px;
   }
 }
+
+.query-page { height: calc(100dvh - 92px); }
+.search-content {
+  flex: 1;
+  min-height: 0;
+  align-items: stretch;
+}
+@media (max-width: 600px) {
+  .query-page { height: calc(100dvh - 58px); }
+  .search-content { min-height: 310px; }
+}

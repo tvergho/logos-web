@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-namespace */
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { motion } from 'framer-motion';
 import styles from './styles.module.scss';
 
@@ -12,17 +12,6 @@ type InputBoxProps = {
   loading: boolean;
   onCiteSearch: (s: string) => void;
 };
-
-// provides native JSX support for the dotlottie player element
-// avoids annoying typescript warnings
-declare global {
-  namespace JSX {
-      interface IntrinsicElements {
-          'dotlottie-player': React.DetailedHTMLProps<React.HTMLAttributes<HTMLElement>, HTMLElement> &
-          {src?: string, background?: string, width?: string, height?: string, loop?: boolean, autoplay?: boolean, controls?: boolean, style?: React.CSSProperties, speed?: string};
-      }
-  }
-}
 
 const InputBox = ({
   value, onChange, onSearch, loading, onCiteSearch, citeValue, onCiteChange,
@@ -40,11 +29,6 @@ const InputBox = ({
       onCiteSearch(e.currentTarget.value);
     }
   };
-
-  useEffect(() => {
-    // throws errors if not initialized after the page has first loaded
-    require('@dotlottie/player-component');
-  }, []);
 
   return (
     <div className={styles['input-container']}>
@@ -67,14 +51,7 @@ const InputBox = ({
 
       <div className={styles.loading}>
         {loading && typeof window !== 'undefined' && (
-          <dotlottie-player
-            src="https://assets10.lottiefiles.com/dotlotties/dlf10_ikmyszsb.lottie"
-            background="transparent"
-            speed="1"
-            style={{ width: 'max(30vw,360px)', height: 30 }}
-            loop
-            autoplay
-          />
+          <span role="status">Searching…</span>
         )}
       </div>
     </div>

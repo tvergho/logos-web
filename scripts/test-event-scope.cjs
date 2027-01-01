@@ -210,6 +210,53 @@ test('request tracker discards stale responses (search, scope change, back/forwa
   assert.deepEqual(shown, ['ld:a', 'forward:ld:a']);
 });
 
+const D = load('lib/divisions.ts', { './eventScope': E, './constants': load('lib/constants.ts') });
+test('three checkboxes support every nonempty subset and preserve legacy links', () => {
+  assert.deepEqual(plain(D.scopeFor({}, true).active), ['ndtceda', 'hspolicy', 'hsld']);
+  for (let mask = 1; mask <= 7; mask += 1) {
+    const active = D.all.filter((d, i) => mask & (1 << i));
+    const divisions = active.join(',');
+    const plan = D.scopeFor({ divisions }, true);
+    assert.deepEqual(plain(plan.active), plain(active));
+    assert.equal(plan.params.contract, 'library-v1');
+    assert.equal(plan.params.divisions, divisions);
+    assert.deepEqual(plain(E.mergeUrlParams({ search: 'a&b' }, { divisions })), { search: 'a&b', divisions });
+  }
+  assert.deepEqual(plain(D.selection({ event: 'ld' })), ['hsld']);
+  assert.deepEqual(plain(D.selection({ event: 'ld', exclude_division: 'ndtceda' })), ['hsld']);
+  assert.deepEqual(plain(D.selection({ event: 'ld', exclude_division: 'hspolicy' })), []);
+  assert.deepEqual(plain(D.selection({ exclude_division: 'ndtceda' })), ['hspolicy']);
+  assert.deepEqual(plain(D.selection({ event: 'policy' })), ['ndtceda', 'hspolicy']);
+  assert.deepEqual(plain(D.selection({ divisions: 'unknown' })), []);
+  assert.deepEqual(plain(D.selection({ event: 'ld', divisions: 'ndtceda' })), []);
+});
+test('unavailable and incompatible divisions are explicit, scoped filters survive', () => {
+  assert.equal(D.scopeFor({}, false).unavailable, true);
+  assert.deepEqual(plain(D.scopeFor({ divisions: 'hsld' }, false).active), []);
+  for (const params of [{ exclude_schools: 'Sample' }, { exclude_sides: 'Aff' }, { exclude_years: '26' }, { use_personal: 'true' }]) {
+    const plan = D.scopeFor(params, true);
+    assert.equal(plan.incompatible, true);
+    assert.deepEqual(plain(plan.active), ['ndtceda', 'hspolicy']);
+    assert.deepEqual(plain(plan.params), { contract: D.contract, divisions: D.policy.join(','), ...params });
+    assert.equal(D.scopeFor({ ...params, divisions: 'hsld' }, true).active.length, 0);
+  }
+  const plan = D.scopeFor({ divisions: 'ndtceda,hsld', cite_match: 'a%', exclude_years: '25' }, true);
+  assert.equal(plan.params.divisions, 'ndtceda,hsld');
+  assert.equal(plan.params.event, undefined);
+  assert.equal(plan.params.cite_match, 'a%');
+});
+test('reject incomplete, mis-scoped, repeated and changed pages', () => {
+  const plan = D.scopeFor({}, true);
+  const row = { event: 'ld', id: 'shared', occurrence_id: uuid(9), division: 'hsld', year: '26' };
+  const payload = { ...ready, contract: D.contract, divisions: [...D.all].sort(), complete: true, snapshot: 's', results: [row], count: 2, cursor: 1 };
+  assert.equal(D.readPage(payload, plan, 0).next, 1);
+  assert.equal(D.readPage({ ...payload, cursor: 1 }, plan, 1, 's').next, null);
+  assert.throws(() => D.readPage({ ...payload, cursor: 1 }, plan, 1, 'old'));
+  for (const changes of [{ complete: false }, { divisions: ['hsld'] }, { cursor: 4 }, { cursor: null }, { snapshot: null },
+    { results: [{ ...row, event: 'policy' }] }, { results: [row, row], cursor: null }]) {
+    assert.throws(() => D.readPage({ ...payload, ...changes }, plan, 0));
+  }
+});
 test('api service builds encoded /query and /card URLs (axios stubbed, no network)', () => {
   const calls = [];
   const axios = { get: async (url) => { calls.push(url); return { data: url.includes('/card') ? { id: 'l1' } : { ...ready, results: [], cursor: 5 } }; }, post: async () => { throw new Error('no post'); } };

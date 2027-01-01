@@ -88,7 +88,7 @@ export const safeDecode = (value: string) => {
 
 /** URL params the query page owns, in a stable order. `event` is omitted for policy. */
 export const URL_KEYS = [
-  'search', 'event', 'start_date', 'end_date', 'exclude_sides', 'exclude_division', 'exclude_years', 'exclude_schools', 'cite_match', 'use_personal',
+  'search', 'event', 'divisions', 'start_date', 'end_date', 'exclude_sides', 'exclude_division', 'exclude_years', 'exclude_schools', 'cite_match', 'use_personal',
 ] as const;
 export type UrlKey = typeof URL_KEYS[number];
 
