@@ -7,7 +7,7 @@ import {
   InfiniteLoader, AutoSizer, List, CellMeasurerCache, ListRowRenderer, CellMeasurer,
 } from 'react-virtualized';
 import useWindowSize from '../../lib/useWindowSize';
-import { ScopedResult } from '../../lib/eventScope';
+import { ldDownloadUrl, ScopedResult } from '../../lib/eventScope';
 import { generateStyledCite } from '../../lib/utils';
 import DownloadLink from '../DownloadLink';
 import styles from './styles.module.scss';
@@ -50,6 +50,8 @@ const SearchResults = ({
 
     const key = keyFor(result);
     const card = cards[key];
+    const download = result.event === 'ld'
+      ? ldDownloadUrl(card ? card.download_url : result.download_url) : result.download_url;
 
     const onClick = () => {
       onSelect(result);
@@ -68,7 +70,10 @@ const SearchResults = ({
           aria-pressed={selectedKey === key}
           role="button"
           tabIndex={0}
-          onClick={onClick}
+          onClick={(e) => {
+            if (result.event === 'ld' && (e.target as Element).closest('a')) return;
+            onClick();
+          }}
           onKeyDown={(e) => {
             if (e.target === e.currentTarget && ['Enter', ' '].includes(e.key)) {
               e.preventDefault();
@@ -84,7 +89,7 @@ const SearchResults = ({
                 : generateStyledCite(card?.body.find((p: string) => /\d/.test(p)))),
             }}
           />
-          {result.event === 'policy' && <DownloadLink url={result.download_url} />}
+          <DownloadLink url={download} />
         </div>
       </CellMeasurer>
     );

@@ -12,8 +12,8 @@ type DownloadLinkProps = {
  * @param {string} className - The class name to apply to the link element (optional).
  */
 const DownloadLink = ({ url, className = '' }: DownloadLinkProps) => {
-  if (!url) return null;
   const [copyStatus, setCopyStatus] = useState<Record<string, boolean>>({});
+  if (!url) return null;
 
   const urls = Array.isArray(url) ? url : [url];
   const uniqueUrls = urls.filter((url, index) => urls.indexOf(url) === index);

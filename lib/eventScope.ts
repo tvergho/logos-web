@@ -192,10 +192,29 @@ export const scopeAllows = (scope: EventScope, event: EventKind) => scope === ev
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+// Accept only the one canonical URL shape emitted by wiki_download_url.
+// Punctuation inside a real filename must remain encoded as path data.
+const ldEndpoint = 'https://api.opencaselist.com/v1/download?path=';
+export const ldDownloadUrl = (value: unknown): string | undefined => {
+  if (typeof value !== 'string' || !value.startsWith(ldEndpoint) || value.length > 3072 + ldEndpoint.length) return undefined;
+  try {
+    const path = decodeURIComponent(value.slice(ldEndpoint.length));
+    const parts = path.split('/');
+    if (parts.length !== 4 || parts[0] !== 'hsld26'
+      || parts.some((part) => ['', '.', '..'].includes(part.trim()))
+      || /[%\\]/.test(path) || /[\p{C}\p{Z}]/u.test(path.replace(/ /g, ''))) return undefined;
+    if (parts[3].includes('.') && !/^.+\.docx$/i.test(parts[3])) return undefined;
+    const encoded = encodeURIComponent(path).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+    return ldEndpoint + encoded === value ? value : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 /**
  * Normalises one page of /query results for the requested scope. Anything outside
  * the scope, inconsistent, excluded by division, or LD without a valid
- * occurrence_id is dropped. LD results lose download/source links.
+ * occurrence_id is dropped. LD accepts one canonical source per occurrence.
  */
 export const normalizeResults = (rawResults: unknown, scope: EventScope, urlParams: Record<string, QueryValue>) => {
   const kept: ScopedResult[] = [];
@@ -215,13 +234,16 @@ export const normalizeResults = (rawResults: unknown, scope: EventScope, urlPara
       ...(occurrence && { occurrence_id: occurrence }),
       ...(typeof raw.division === 'string' && { division: raw.division }),
       ...(raw.year !== undefined && { year: String(raw.year) }),
-      ...(typeof raw.side === 'string' && { side: raw.side }),
+      ...(event === 'policy' && typeof raw.side === 'string' && { side: raw.side }),
       ...(event === 'policy' && typeof raw.school === 'string' && { school: raw.school }),
       ...(Array.isArray(raw.cite_emphasis) && { cite_emphasis: raw.cite_emphasis as [[number, number]] }),
     };
     if (event === 'policy') {
       if (raw.s3_url) result.s3_url = raw.s3_url;
       if (raw.download_url) result.download_url = raw.download_url;
+    } else {
+      const url = ldDownloadUrl(raw.download_url);
+      if (url) result.download_url = url;
     }
     kept.push(result);
   });
@@ -246,7 +268,7 @@ export const buildCardParams = (result: Pick<ScopedResult, 'id' | 'event' | 'occ
 
 /**
  * Validates a /card response against the result that was clicked. Rejects a card
- * from another event or occurrence (no wrong-event fallback). LD cards lose links.
+ * from another event or occurrence (no wrong-event fallback). LD accepts only the verified download URL.
  */
 export const validateCard = (card: unknown, result: Pick<ScopedResult, 'id' | 'event' | 'occurrence_id'>) => {
   if (!card || typeof card !== 'object') return undefined;
@@ -265,7 +287,9 @@ export const validateCard = (card: unknown, result: Pick<ScopedResult, 'id' | 'e
   if (!Array.isArray(c.body)) return undefined;
   const validated: Record<string, any> = { ...c, event: result.event };
   if (result.event === 'ld') {
-    delete validated.download_url;
+    validated.download_url = ldDownloadUrl(c.download_url);
+    delete validated.side;
+    delete validated.openSourcePath;
     delete validated.s3_url;
     delete validated.team;
     delete validated.school;
@@ -345,7 +369,7 @@ const diceAbove = (left: Bigrams, right: Bigrams, threshold: number) => {
 /**
  * Collapses near-duplicate results (tag + cite similarity above `threshold`) into
  * the first occurrence, merging download links. Never merges across events, and
- * never attaches links to LD results.
+ * never combines different LD occurrences’ links.
  */
 export const mergeDuplicateResults = (
   results: ScopedResult[],
