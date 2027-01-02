@@ -4,16 +4,17 @@ import { useEffect, useState } from 'react';
 import { DateRangePicker, RangeKeyDict } from 'react-date-range';
 import Multiselect from 'multiselect-react-dropdown';
 import { motion } from 'framer-motion';
+import DivisionFilter from './DivisionFilter';
 import styles from './styles.module.scss';
 import {
-  sideOptions, SideOption, divisionOptions, yearOptions, YearOption, SchoolOption,
+  sideOptions, SideOption, yearOptions, YearOption, SchoolOption,
 } from '../../lib/constants';
 import useWindowSize from '../../lib/useWindowSize';
 
 type FiltersProps = {
   available: string[],
   divisions: string[],
-  onDivisionSelect: (selected: string[]) => void,
+  onDivisionSelect: (selected: string[]) => Promise<boolean>,
   isLd?: boolean,
   selectionRange: {
     startDate: Date,
@@ -35,8 +36,6 @@ const Filters = ({
 }: FiltersProps) => {
   const [isFiltersShown, setIsFiltersShown] = useState(false);
   const { width } = useWindowSize();
-  const options = divisionOptions.filter(({ value }) => available.includes(value));
-  const pairs = options.length === 3 ? [[options[0], options[1]], [options[0], options[2]], [options[1], options[2]]] : [];
 
   /**
    * Toggle visibility of the calendar element programatically (since the package doesn't support this functionality natively).
@@ -88,24 +87,12 @@ const Filters = ({
       <motion.div
         hidden={!isFiltersShown}
         className={styles.filters}
-        animate={{ height: isFiltersShown ? (width > 1200 ? 130 : (width < 600 ? 350 : 200)) : 0, overflow: isFiltersShown ? 'visible' : 'hidden' }}
+        animate={{ height: isFiltersShown ? (width > 1260 ? 130 : (width < 600 ? 350 : 200)) : 0, overflow: isFiltersShown ? 'visible' : 'hidden' }}
       >
         <div className={styles.filter}>
-          <h6><label htmlFor="division-filter">DIVISION</label></h6>
-          <select
-            id="division-filter"
-            className={styles.division}
-            value={divisions.join(',')}
-            onChange={(e) => onDivisionSelect(e.target.value.split(','))}
-          >
-            {!divisions.length && <option value="" disabled>Select a division</option>}
-            <option value={available.join(',')}>All divisions</option>
-            {options.map(({ name, value }) => <option key={value} value={value}>{name}</option>)}
-            {pairs.map((pair) => {
-              const value = pair.map((d) => d.value).join(',');
-              return <option key={value} value={value}>{pair[1].value === 'hsld' ? `${pair[0].name} + LD` : 'Both Policy divisions'}</option>;
-            })}
-          </select>
+          {isFiltersShown && (
+            <DivisionFilter available={available} divisions={divisions} onDivisionSelect={onDivisionSelect} />
+          )}
         </div>
         {isLd ? <div className={styles.filter}><h6>HIGH SCHOOL LD</h6><span>2026–27</span></div> : (
           <>

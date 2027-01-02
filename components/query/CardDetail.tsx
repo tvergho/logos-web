@@ -8,7 +8,7 @@ import { AppContext } from '../../lib/appContext';
 import type { Card } from '../../lib/types';
 import { generateStyledCite, generateStyledParagraph } from '../../lib/utils';
 import DownloadLink from '../DownloadLink';
-import { EventKind } from '../../lib/eventScope';
+import { EventKind, ldDownloadUrl } from '../../lib/eventScope';
 import styles from './styles.module.scss';
 
 type CardProps = {
@@ -86,11 +86,9 @@ const CardDetail = ({
               );
             })}
           </div>
-          {event !== 'ld' && (
-            <div className={styles.download}>
-              <DownloadLink url={downloadUrls || card.download_url || card.s3_url} />
-            </div>
-          )}
+          <div className={styles.download}>
+            <DownloadLink url={event === 'ld' ? ldDownloadUrl(card.download_url) : downloadUrls || card.download_url || card.s3_url} />
+          </div>
         </>
       )}
     </div>

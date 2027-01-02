@@ -166,6 +166,33 @@ test('card validation rejects wrong-event and wrong-occurrence cards', () => {
   assert.equal(E.validateCard({ id: 'p1', body: [], download_url: 'u' }, pResult).download_url, 'u');
 });
 
+test('LD sources are canonical and stay attached to one exact occurrence', () => {
+  const prefix = 'https://api.opencaselist.com/v1/download?path=';
+  const path = 'hsld26/Example/Test/File & Note #1 ?.docx';
+  const link = prefix + encodeURIComponent(path);
+  const other = prefix + encodeURIComponent('hsld26/Example/Second/File.docx');
+  const row = ld(1, { download_url: link, side: 'A', school: 'hidden' });
+  const result = E.normalizeResults([row], 'ld', {}).results[0];
+  assert.equal(result.download_url, link);
+  assert.equal(result.school, undefined);
+  assert.equal(result.side, undefined);
+  assert.equal(result.s3_url, undefined);
+  const card = { ...ready, ...row, body: ['test'], filename: 'untrusted' };
+  assert.equal(E.validateCard(card, result).download_url, link);
+  assert.equal(E.validateCard(card, result).filename, undefined);
+  assert.equal(E.validateCard({ ...card, occurrence_id: uuid(5) }, result), undefined);
+  assert.equal(E.validateCard({ ...card, download_url: null }, result).download_url, undefined);
+  const [merged] = E.mergeDuplicateResults([result, ld(2, { download_url: other })], () => 1);
+  assert.equal(merged.download_url, link);
+  for (const bad of [[link], link + '&a=1', link + '#foo', link.replace('api.', 'api.fake.'),
+    link.replace('https:', 'http:'), prefix + '%ZZ', prefix + encodeURIComponent(encodeURIComponent(path)),
+    ...['hsld25/a/b/x.docx', 'hsld26/../b/x.docx', 'hsld26/a/b/x.exe', 'hsld26/a/b/x\n.docx',
+      'hsld26/a/b/x\\y.docx', 'hsld26/a/b/%2e.docx'].map((x) => prefix + encodeURIComponent(x))]) {
+    assert.equal(E.normalizeResults([{ ...row, download_url: bad }], 'ld', {}).results[0].download_url, undefined);
+    assert.equal(E.validateCard({ ...card, download_url: bad }, result).download_url, undefined);
+  }
+});
+
 test('duplicate merging never crosses events', () => {
   const same = () => 1;
   const results = [policy(1), ld(1), policy(2)].map((row) =>
@@ -211,7 +238,7 @@ test('request tracker discards stale responses (search, scope change, back/forwa
 });
 
 const D = load('lib/divisions.ts', { './eventScope': E, './constants': load('lib/constants.ts') });
-test('three checkboxes support every nonempty subset and preserve legacy links', () => {
+test('division multiselect supports every nonempty subset and preserves legacy links', () => {
   assert.deepEqual(plain(D.scopeFor({}, true).active), ['ndtceda', 'hspolicy', 'hsld']);
   for (let mask = 1; mask <= 7; mask += 1) {
     const active = D.all.filter((d, i) => mask & (1 << i));
@@ -230,6 +257,15 @@ test('three checkboxes support every nonempty subset and preserve legacy links',
   assert.deepEqual(plain(D.selection({ divisions: 'unknown' })), []);
   assert.deepEqual(plain(D.selection({ event: 'ld', divisions: 'ndtceda' })), []);
 });
+test('division changes replace legacy scope and retain search filters in canonical order', () => {
+  const current = { event: 'policy', exclude_division: 'ndtceda', search: 'a&b', exclude_years: '25' };
+  const selected = D.selection({ divisions: 'hsld,ndtceda' });
+  const next = E.mergeUrlParams(current, { divisions: selected.join(',') }, ['exclude_division', 'event']);
+  assert.deepEqual(plain(next), { search: 'a&b', exclude_years: '25', divisions: 'ndtceda,hsld' });
+  assert.deepEqual(plain(D.scopeFor(next, true).active), ['ndtceda', 'hsld']);
+  assert.deepEqual(plain(D.selection({ divisions: '' })), []);
+});
+
 test('unavailable and incompatible divisions are explicit, scoped filters survive', () => {
   assert.equal(D.scopeFor({}, false).unavailable, true);
   assert.deepEqual(plain(D.scopeFor({ divisions: 'hsld' }, false).active), []);
