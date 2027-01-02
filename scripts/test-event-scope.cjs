@@ -8,7 +8,7 @@ const ts = require('typescript');
 const load = (file, requireMap = {}, env = {}) => {
   const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019 } }).outputText;
   const module = { exports: {} };
-  const context = { module, exports: module.exports, process: { env }, require: (name) => { if (name in requireMap) return requireMap[name]; throw new Error(`unexpected require ${name}`); } };
+  const context = { TextEncoder, module, exports: module.exports, process: { env }, require: (name) => { if (name in requireMap) return requireMap[name]; throw new Error(`unexpected require ${name}`); } };
   vm.runInNewContext(code, context);
   return module.exports;
 };
@@ -103,7 +103,7 @@ test('normalisation keeps only in-scope, consistent results', () => {
   assert.equal(E.normalizeResults([ld(2, { division: 'hspolicy' })], 'ld', {}).results.length, 0);
   assert.equal(E.normalizeResults([policy(3, { division: 'hsld' })], 'policy', {}).results.length, 0);
   assert.equal(E.normalizeResults([{ ...policy(4), event: undefined, division: 'hsld' }], 'policy', {}).results.length, 0);
-  assert.equal(E.normalizeResults([ld(6, { year: '25' }), ld(7, { division: undefined })], 'ld', {}).results.length, 0);
+  assert.equal(E.normalizeResults([ld(6, { year: '2025' }), ld(7, { division: undefined })], 'ld', {}).results.length, 0);
   // LD requires a valid occurrence id
   assert.equal(E.normalizeResults([ld(3, { occurrence_id: undefined })], 'ld', {}).results.length, 0);
   assert.equal(E.normalizeResults([ld(4, { occurrence_id: 'not-a-uuid' })], 'ld', {}).results.length, 0);
@@ -266,15 +266,14 @@ test('division changes replace legacy scope and retain search filters in canonic
   assert.deepEqual(plain(D.selection({ divisions: '' })), []);
 });
 
-test('unavailable and incompatible divisions are explicit, scoped filters survive', () => {
+test('unavailable LD stays gated and all divisions support the same filters', () => {
   assert.equal(D.scopeFor({}, false).unavailable, true);
   assert.deepEqual(plain(D.scopeFor({ divisions: 'hsld' }, false).active), []);
   for (const params of [{ exclude_schools: 'Sample' }, { exclude_sides: 'Aff' }, { exclude_years: '26' }, { use_personal: 'true' }]) {
     const plan = D.scopeFor(params, true);
-    assert.equal(plan.incompatible, true);
-    assert.deepEqual(plain(plan.active), ['ndtceda', 'hspolicy']);
-    assert.deepEqual(plain(plan.params), { contract: D.contract, divisions: D.policy.join(','), ...params });
-    assert.equal(D.scopeFor({ ...params, divisions: 'hsld' }, true).active.length, 0);
+    assert.deepEqual(plain(plan.active), plain(D.all));
+    assert.deepEqual(plain(plan.params), { contract: D.contract, divisions: D.all.join(','), ...params });
+    assert.equal(D.scopeFor({ ...params, divisions: 'hsld' }, true).active.length, 1);
   }
   const plan = D.scopeFor({ divisions: 'ndtceda,hsld', cite_match: 'a%', exclude_years: '25' }, true);
   assert.equal(plan.params.divisions, 'ndtceda,hsld');
@@ -293,6 +292,34 @@ test('reject incomplete, mis-scoped, repeated and changed pages', () => {
     assert.throws(() => D.readPage({ ...payload, ...changes }, plan, 0));
   }
 });
+test('seven filtered division sets retain historical sources and personal opt-in', () => {
+  const params = { exclude_years: '26', exclude_schools: 'Other', exclude_sides: 'Neg', use_personal: 'true' };
+  const file = 'Example-Test-Aff-Open-R1.docx';
+  const url = 'https://api.opencaselist.com/v1/download?path=' + encodeURIComponent(`hsld25/Example/Test/${file}`);
+  for (let mask = 1; mask < 8; mask += 1) {
+    const selected = D.all.filter((d, i) => mask & (1 << i));
+    const plan = D.scopeFor({ ...params, divisions: selected.join(',') }, true);
+    const results = selected.map((division, i) => ({
+      id: division, event: division === 'hsld' ? 'ld' : 'policy', occurrence_id: uuid(i), division,
+      school: 'Example', side: 'A', year: '25', download_url: division === 'hsld' ? url : 'policy.docx',
+    }));
+    results.push({ id: 'mine', event: 'policy', occurrence_id: uuid(9), source: 'personal' });
+    const page = { ...ready, contract: D.contract, divisions: [...selected].sort(), complete: true, results, snapshot: 's', cursor: results.length };
+    const parsed = D.readPage(page, plan, 0).results;
+    assert.deepEqual(plain(parsed.map((r) => r.division)), [...selected, 'personal']);
+    assert.throws(() => D.readPage(page, D.scopeFor({ divisions: selected.join(',') }, true), 0));
+    for (const item of parsed.slice(0, -1)) {
+      assert.deepEqual([item.school, item.side, item.year], ['Example', 'A', '25']);
+      const card = { ...ready, ...item, filename: file, team: 'Test', body: [] };
+      assert.equal(E.validateCard(card, item).team, 'Test');
+      if (item.event === 'ld') {
+        assert.equal(E.validateCard({ ...card, year: '24' }, item), undefined);
+        assert.equal(E.validateCard({ ...card, filename: 'different' }, item).school, undefined);
+      }
+    }
+  }
+});
+
 test('api service builds encoded /query and /card URLs (axios stubbed, no network)', () => {
   const calls = [];
   const axios = { get: async (url) => { calls.push(url); return { data: url.includes('/card') ? { id: 'l1' } : { ...ready, results: [], cursor: 5 } }; }, post: async () => { throw new Error('no post'); } };

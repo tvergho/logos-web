@@ -51,7 +51,7 @@ const SearchResults = ({
     const key = keyFor(result);
     const card = cards[key];
     const download = result.event === 'ld'
-      ? ldDownloadUrl(card ? card.download_url : result.download_url) : result.download_url;
+      ? ldDownloadUrl(card ? card.download_url : result.download_url, result.year) : result.download_url;
 
     const onClick = () => {
       onSelect(result);

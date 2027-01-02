@@ -10,6 +10,10 @@ export type SearchResult = {
 }
 
 export type Card = {
+  school?: string;
+  team?: string;
+  side?: string;
+  filename?: string;
   id: string;
   tag: string;
   cite: string;

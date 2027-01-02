@@ -29,16 +29,14 @@ export function selection(url: Url) {
 export function scopeFor(url: Url, available: boolean) {
   const selected = selection(url);
   const wantsLd = selected.includes('hsld');
-  const incompatible = wantsLd && (!!url.exclude_sides || !!url.exclude_schools
-    || url.use_personal === 'true' || String(url.exclude_years || '').split(',').includes('26'));
-  const unavailable = wantsLd && !available && !incompatible;
-  const active = selected.filter((d) => d !== 'hsld' || !(incompatible || unavailable));
+  const unavailable = wantsLd && !available;
+  const active = selected.filter((d) => d !== 'hsld' || available);
   const params = buildFilterParams(url, 'policy');
   delete params.event;
   delete params.exclude_division;
   Object.assign(params, { contract, divisions: active.join(',') });
   return {
-    selected, active, unavailable, incompatible, params,
+    selected, active, unavailable, params,
   };
 }
 
@@ -57,7 +55,7 @@ export function readPage(data: any, plan: Plan, offset: number, previous?: strin
     const event = raw?.event === 'ld' ? 'ld' : 'policy';
     if (raw?.event !== event) invalid();
     const [item] = normalizeResults([raw], event, { exclude_years: String(plan.params.exclude_years || '') }).results;
-    const personal = plan.params.use_personal === 'true' && event === 'policy' && !item?.division;
+    const personal = plan.params.use_personal === 'true' && event === 'policy' && raw.source === 'personal' && !item?.division;
     if (!item || seen.has(item.occurrence_id || '') || (!personal && !plan.active.includes(item.division || ''))
       || !item.occurrence_id) invalid();
     seen.add(item.occurrence_id || '');
