@@ -8,7 +8,7 @@ import { useRouter } from 'next/router';
 import { format } from 'date-fns';
 import Link from 'next/link';
 import {
-  scopeFor, Plan, readPage, all, policy, contract,
+  scopeFor, Plan, readPage, all, policy, contract, schoolFilter, selectedSchools,
 } from '../lib/divisions';
 import StyleSelect from '../components/StyleSelect';
 import {
@@ -39,7 +39,7 @@ const QueryPage = () => {
   const router = useRouter();
   const { query: routerQuery } = router;
   const {
-    search: urlSearch, start_date, end_date, exclude_sides, exclude_years, exclude_schools, cite_match,
+    search: urlSearch, start_date, end_date, exclude_sides, exclude_years, cite_match,
   } = routerQuery;
   const [query, setQuery] = useState('');
   const [citeSearch, setCiteSearch] = useState('');
@@ -67,10 +67,10 @@ const QueryPage = () => {
   const routeKey = JSON.stringify([plan.params, plan.selected, urlSearch, pending, blocked, retry]);
   const [currentRoute, setCurrentRoute] = useState('');
   const isCurrent = currentRoute === routeKey && !pending && !blocked;
-  const excludedSchoolNames = new Set(String(exclude_schools || '').split(','));
+  const selectedNames = selectedSchools(routerQuery, schools.map((school) => school.name));
   const urlSelectedSides = sideOptions.filter((side) => !exclude_sides?.includes(side.name));
   const urlSelectedYears = yearOptions.filter((year) => !exclude_years?.includes(year.name));
-  const urlSelectedSchools = schools.filter((school) => !excludedSchoolNames.has(school.name));
+  const urlSelectedSchools = schools.filter((school) => selectedNames.has(school.name));
   const [dateRange, setDateRange] = useState({
     startDate: new Date(), endDate: new Date(), key: 'selection',
   });
@@ -141,13 +141,12 @@ const QueryPage = () => {
     });
   };
 
-  const resetSchools = () => {
-    if (urlSelectedSchools.length !== schools.length) {
-      updateUrl({}, ['exclude_schools']);
-    } else {
-      updateUrl({ exclude_schools: schools.map((school) => school.name).join(',') });
-    }
+  const onSchoolSelect = (selected: SchoolOption[]) => {
+    const filter = schoolFilter(schools.map((s) => s.name), selected.map((s) => s.name));
+    updateUrl(filter, ['include_schools', 'exclude_schools'].filter((key) => !(key in filter)));
   };
+
+  const resetSchools = () => onSchoolSelect(urlSelectedSchools.length === schools.length ? [] : schools);
 
   const onSearch = async () => {
     if (query.trim()) {
@@ -309,14 +308,6 @@ const QueryPage = () => {
       updateUrl({ exclude_years: yearOptions.filter((opt) => !years.find((div) => div.name === opt.name)).map((opt) => opt.name).join(',') });
     } else {
       updateUrl({}, ['exclude_years']);
-    }
-  };
-
-  const onSchoolSelect = (s: SchoolOption[]) => {
-    if (s.length < schools.length) {
-      updateUrl({ exclude_schools: schools.filter((opt) => !s.find((school) => school.name === opt.name)).map((opt) => opt.name).join(',') });
-    } else {
-      updateUrl({}, ['exclude_schools']);
     }
   };
 

@@ -88,7 +88,7 @@ export const safeDecode = (value: string) => {
 
 /** URL params the query page owns, in a stable order. `event` is omitted for policy. */
 export const URL_KEYS = [
-  'search', 'event', 'divisions', 'start_date', 'end_date', 'exclude_sides', 'exclude_division', 'exclude_years', 'exclude_schools', 'cite_match', 'use_personal',
+  'search', 'event', 'divisions', 'start_date', 'end_date', 'exclude_sides', 'exclude_division', 'exclude_years', 'exclude_schools', 'include_schools', 'cite_match', 'use_personal',
 ] as const;
 export type UrlKey = typeof URL_KEYS[number];
 
@@ -113,7 +113,7 @@ export const mergeUrlParams = (
 };
 
 /** Filter params (no search text, cursor or tokens) that must accompany both /query and /card. */
-export const FILTER_KEYS = ['start_date', 'end_date', 'exclude_sides', 'exclude_division', 'exclude_years', 'exclude_schools', 'cite_match', 'use_personal'] as const;
+export const FILTER_KEYS = ['start_date', 'end_date', 'exclude_sides', 'exclude_division', 'exclude_years', 'exclude_schools', 'include_schools', 'cite_match', 'use_personal'] as const;
 
 export const toUnixDate = (date: string) => {
   const time = new Date(date).getTime();

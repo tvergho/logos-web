@@ -26,6 +26,32 @@ export function selection(url: Url) {
     && !(d === 'hsld' && excluded.includes('hspolicy')));
 }
 
+// Keep one-school links short even with the full combined directory. An
+// explicit empty selection must survive navigation without becoming "all".
+export function schoolFilter(directory: string[], selected: string[]) {
+  const names = new Set(selected);
+  const excluded = directory.filter((name) => !names.has(name));
+  if (!excluded.length) return {};
+  const include = JSON.stringify(selected);
+  const exclude = excluded.join(',');
+  if (!selected.length || excluded.some((name) => name.includes(','))
+    || encodeURIComponent(include).length < encodeURIComponent(exclude).length) {
+    return { include_schools: include };
+  }
+  return { exclude_schools: exclude };
+}
+
+export function selectedSchools(url: Url, directory: string[]) {
+  if (url.include_schools !== undefined) {
+    try {
+      const names = JSON.parse(String(url.include_schools));
+      return new Set<string>(Array.isArray(names) ? names : []);
+    } catch { return new Set<string>(); }
+  }
+  const excluded = new Set(String(url.exclude_schools || '').split(','));
+  return new Set(directory.filter((name) => !excluded.has(name)));
+}
+
 export function scopeFor(url: Url, available: boolean) {
   const selected = selection(url);
   const wantsLd = selected.includes('hsld');

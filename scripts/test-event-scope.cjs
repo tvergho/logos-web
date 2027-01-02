@@ -320,6 +320,23 @@ test('seven filtered division sets retain historical sources and personal opt-in
   }
 });
 
+test('single school and empty selection keep search, card and paging URLs short', () => {
+  const names = Array.from({ length: 774 }, (_, i) => `Example academy ${i}`);
+  names[4] = 'North & East, District';
+  for (const selected of [[], [names[4]], [names[772]], names.slice(1), names]) {
+    const filter = D.schoolFilter(names, selected);
+    const url = E.mergeUrlParams({ search: 'example' }, filter);
+    assert.deepEqual([...D.selectedSchools(url, names)], selected);
+    const plan = D.scopeFor(url, true);
+    for (const path of ['/query', '/card']) {
+      assert.ok(E.buildApiUrl('https://test.invalid', path, { ...plan.params,
+        id: 'a'.repeat(64), occurrence_id: uuid(4), snapshot: 'x'.repeat(64), cursor: 50 }).length < 600);
+    }
+  }
+  assert.equal(D.schoolFilter(names, []).include_schools, '[]');
+  assert.equal(D.schoolFilter(names, names.slice(1)).exclude_schools, names[0]);
+});
+
 test('api service builds encoded /query and /card URLs (axios stubbed, no network)', () => {
   const calls = [];
   const axios = { get: async (url) => { calls.push(url); return { data: url.includes('/card') ? { id: 'l1' } : { ...ready, results: [], cursor: 5 } }; }, post: async () => { throw new Error('no post'); } };
