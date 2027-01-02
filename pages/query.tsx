@@ -94,12 +94,12 @@ const QueryPage = () => {
     const next = mergeUrlParams(routerQuery, params, reset);
     // Preserve explicit legacy Policy scope when changing another filter.
     if (routerQuery.event === 'policy' && !next.divisions) next.event = 'policy';
-    router.push({ pathname: '/query', query: next });
+    return router.push({ pathname: '/query', query: next }, undefined, { scroll: !params.divisions });
   };
 
   const choose = (values: string[]) => {
-    if (!values.length) return;
-    updateUrl({ divisions: values.join(',') }, ['exclude_division', 'event']);
+    if (!values.length) return Promise.resolve(false);
+    return updateUrl({ divisions: values.join(',') }, ['exclude_division', 'event']);
   };
 
   const handleSelect = (ranges: RangeKeyDict) => {

@@ -211,7 +211,7 @@ test('request tracker discards stale responses (search, scope change, back/forwa
 });
 
 const D = load('lib/divisions.ts', { './eventScope': E, './constants': load('lib/constants.ts') });
-test('three checkboxes support every nonempty subset and preserve legacy links', () => {
+test('division multiselect supports every nonempty subset and preserves legacy links', () => {
   assert.deepEqual(plain(D.scopeFor({}, true).active), ['ndtceda', 'hspolicy', 'hsld']);
   for (let mask = 1; mask <= 7; mask += 1) {
     const active = D.all.filter((d, i) => mask & (1 << i));
@@ -230,6 +230,15 @@ test('three checkboxes support every nonempty subset and preserve legacy links',
   assert.deepEqual(plain(D.selection({ divisions: 'unknown' })), []);
   assert.deepEqual(plain(D.selection({ event: 'ld', divisions: 'ndtceda' })), []);
 });
+test('division changes replace legacy scope and retain search filters in canonical order', () => {
+  const current = { event: 'policy', exclude_division: 'ndtceda', search: 'a&b', exclude_years: '25' };
+  const selected = D.selection({ divisions: 'hsld,ndtceda' });
+  const next = E.mergeUrlParams(current, { divisions: selected.join(',') }, ['exclude_division', 'event']);
+  assert.deepEqual(plain(next), { search: 'a&b', exclude_years: '25', divisions: 'ndtceda,hsld' });
+  assert.deepEqual(plain(D.scopeFor(next, true).active), ['ndtceda', 'hsld']);
+  assert.deepEqual(plain(D.selection({ divisions: '' })), []);
+});
+
 test('unavailable and incompatible divisions are explicit, scoped filters survive', () => {
   assert.equal(D.scopeFor({}, false).unavailable, true);
   assert.deepEqual(plain(D.scopeFor({ divisions: 'hsld' }, false).active), []);
