@@ -26,19 +26,43 @@ export function selection(url: Url) {
     && !(d === 'hsld' && excluded.includes('hspolicy')));
 }
 
+// Keep one-school links short even with the full combined directory. An
+// explicit empty selection must survive navigation without becoming "all".
+export function schoolFilter(directory: string[], selected: string[]) {
+  const names = new Set(selected);
+  const excluded = directory.filter((name) => !names.has(name));
+  if (!excluded.length) return {};
+  const include = JSON.stringify(selected);
+  const exclude = excluded.join(',');
+  if (!selected.length || excluded.some((name) => name.includes(','))
+    || encodeURIComponent(include).length < encodeURIComponent(exclude).length) {
+    return { include_schools: include };
+  }
+  return { exclude_schools: exclude };
+}
+
+export function selectedSchools(url: Url, directory: string[]) {
+  if (url.include_schools !== undefined) {
+    try {
+      const names = JSON.parse(String(url.include_schools));
+      return new Set<string>(Array.isArray(names) ? names : []);
+    } catch { return new Set<string>(); }
+  }
+  const excluded = new Set(String(url.exclude_schools || '').split(','));
+  return new Set(directory.filter((name) => !excluded.has(name)));
+}
+
 export function scopeFor(url: Url, available: boolean) {
   const selected = selection(url);
   const wantsLd = selected.includes('hsld');
-  const incompatible = wantsLd && (!!url.exclude_sides || !!url.exclude_schools
-    || url.use_personal === 'true' || String(url.exclude_years || '').split(',').includes('26'));
-  const unavailable = wantsLd && !available && !incompatible;
-  const active = selected.filter((d) => d !== 'hsld' || !(incompatible || unavailable));
+  const unavailable = wantsLd && !available;
+  const active = selected.filter((d) => d !== 'hsld' || available);
   const params = buildFilterParams(url, 'policy');
   delete params.event;
   delete params.exclude_division;
   Object.assign(params, { contract, divisions: active.join(',') });
   return {
-    selected, active, unavailable, incompatible, params,
+    selected, active, unavailable, params,
   };
 }
 
@@ -57,7 +81,7 @@ export function readPage(data: any, plan: Plan, offset: number, previous?: strin
     const event = raw?.event === 'ld' ? 'ld' : 'policy';
     if (raw?.event !== event) invalid();
     const [item] = normalizeResults([raw], event, { exclude_years: String(plan.params.exclude_years || '') }).results;
-    const personal = plan.params.use_personal === 'true' && event === 'policy' && !item?.division;
+    const personal = plan.params.use_personal === 'true' && event === 'policy' && raw.source === 'personal' && !item?.division;
     if (!item || seen.has(item.occurrence_id || '') || (!personal && !plan.active.includes(item.division || ''))
       || !item.occurrence_id) invalid();
     seen.add(item.occurrence_id || '');

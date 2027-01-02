@@ -88,7 +88,7 @@ export const safeDecode = (value: string) => {
 
 /** URL params the query page owns, in a stable order. `event` is omitted for policy. */
 export const URL_KEYS = [
-  'search', 'event', 'divisions', 'start_date', 'end_date', 'exclude_sides', 'exclude_division', 'exclude_years', 'exclude_schools', 'cite_match', 'use_personal',
+  'search', 'event', 'divisions', 'start_date', 'end_date', 'exclude_sides', 'exclude_division', 'exclude_years', 'exclude_schools', 'include_schools', 'cite_match', 'use_personal',
 ] as const;
 export type UrlKey = typeof URL_KEYS[number];
 
@@ -113,7 +113,7 @@ export const mergeUrlParams = (
 };
 
 /** Filter params (no search text, cursor or tokens) that must accompany both /query and /card. */
-export const FILTER_KEYS = ['start_date', 'end_date', 'exclude_sides', 'exclude_division', 'exclude_years', 'exclude_schools', 'cite_match', 'use_personal'] as const;
+export const FILTER_KEYS = ['start_date', 'end_date', 'exclude_sides', 'exclude_division', 'exclude_years', 'exclude_schools', 'include_schools', 'cite_match', 'use_personal'] as const;
 
 export const toUnixDate = (date: string) => {
   const time = new Date(date).getTime();
@@ -161,6 +161,8 @@ export type ScopedResult = {
 
 const excludedDivisions = (excludeDivision: QueryValue) => (first(excludeDivision) || '').split(',').map((d) => d.trim()).filter(Boolean);
 
+const validSeason = (year: unknown) => (typeof year === 'string' || typeof year === 'number') && /^[1-9][0-9]$/.test(String(year));
+
 /** High school exclusion (`hspolicy`) also excludes LD (`hsld`). */
 export const isDivisionExcluded = (division: string | undefined, excludeDivision: QueryValue) => {
   if (!division) return false;
@@ -180,7 +182,7 @@ export const resultEvent = (raw: RawResult, scope: EventScope): EventKind | unde
   if (raw.event === 'ld' || raw.event === 'policy') event = raw.event;
   else if (raw.event === undefined || raw.event === null) event = scope === 'policy' ? 'policy' : undefined;
   if (!event) return undefined;
-  if (event === 'ld' && (division !== 'hsld' || String(raw.year) !== '26')) return undefined;
+  if (event === 'ld' && (division !== 'hsld' || !validSeason(raw.year))) return undefined;
   if (division) {
     if (event === 'ld' && !LD_DIVISIONS.includes(division)) return undefined;
     if (event === 'policy' && LD_DIVISIONS.includes(division)) return undefined;
@@ -195,12 +197,13 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Accept only the one canonical URL shape emitted by wiki_download_url.
 // Punctuation inside a real filename must remain encoded as path data.
 const ldEndpoint = 'https://api.opencaselist.com/v1/download?path=';
-export const ldDownloadUrl = (value: unknown): string | undefined => {
+export const ldDownloadUrl = (value: unknown, year?: unknown): string | undefined => {
   if (typeof value !== 'string' || !value.startsWith(ldEndpoint) || value.length > 3072 + ldEndpoint.length) return undefined;
   try {
     const path = decodeURIComponent(value.slice(ldEndpoint.length));
     const parts = path.split('/');
-    if (parts.length !== 4 || parts[0] !== 'hsld26'
+    if (parts.length !== 4 || !/^hsld[1-9][0-9]$/.test(parts[0])
+      || (year !== undefined && parts[0] !== `hsld${year}`) || new TextEncoder().encode(path).length > 1024
       || parts.some((part) => ['', '.', '..'].includes(part.trim()))
       || /[%\\]/.test(path) || /[\p{C}\p{Z}]/u.test(path.replace(/ /g, ''))) return undefined;
     if (parts[3].includes('.') && !/^.+\.docx$/i.test(parts[3])) return undefined;
@@ -242,8 +245,15 @@ export const normalizeResults = (rawResults: unknown, scope: EventScope, urlPara
       if (raw.s3_url) result.s3_url = raw.s3_url;
       if (raw.download_url) result.download_url = raw.download_url;
     } else {
-      const url = ldDownloadUrl(raw.download_url);
-      if (url) result.download_url = url;
+      const url = ldDownloadUrl(raw.download_url, raw.year);
+      if (url) {
+        result.download_url = url;
+        const [, school] = decodeURIComponent(url.slice(ldEndpoint.length)).split('/');
+        if (raw.school === school) {
+          result.school = school;
+          if (raw.side === 'A' || raw.side === 'N') result.side = raw.side;
+        }
+      }
     }
     kept.push(result);
   });
@@ -251,12 +261,12 @@ export const normalizeResults = (rawResults: unknown, scope: EventScope, urlPara
 };
 
 /** Cache key for a card: scope + event + objectId + occurrence. */
-export const cardKey = (scope: string, result: Pick<ScopedResult, 'id' | 'event' | 'occurrence_id'>) => {
+export const cardKey = (scope: string, result: Pick<ScopedResult, 'id' | 'event' | 'occurrence_id' | 'year'>) => {
   return `${scope}|${result.event}|${result.id}|${result.occurrence_id || ''}`;
 };
 
 /** Params for /card: identity plus the same filter params as the search (event set to the result's event). */
-export const buildCardParams = (result: Pick<ScopedResult, 'id' | 'event' | 'occurrence_id'>, filterParams: Record<string, string | number>) => {
+export const buildCardParams = (result: Pick<ScopedResult, 'id' | 'event' | 'occurrence_id' | 'year'>, filterParams: Record<string, string | number>) => {
   if (filterParams.event !== result.event) throw new Error('Inconsistent card scope');
   return {
     ...filterParams,
@@ -270,7 +280,7 @@ export const buildCardParams = (result: Pick<ScopedResult, 'id' | 'event' | 'occ
  * Validates a /card response against the result that was clicked. Rejects a card
  * from another event or occurrence (no wrong-event fallback). LD accepts only the verified download URL.
  */
-export const validateCard = (card: unknown, result: Pick<ScopedResult, 'id' | 'event' | 'occurrence_id'>) => {
+export const validateCard = (card: unknown, result: Pick<ScopedResult, 'id' | 'event' | 'occurrence_id' | 'year'>) => {
   if (!card || typeof card !== 'object') return undefined;
   const c = card as Record<string, any>;
   if (c.id !== result.id) return undefined;
@@ -278,7 +288,8 @@ export const validateCard = (card: unknown, result: Pick<ScopedResult, 'id' | 'e
   if (result.event === 'ld') {
     if (!serverLdFlag(c) || !result.occurrence_id || !UUID.test(result.occurrence_id) || cardEvent !== 'ld') return undefined;
     if (c.occurrence_id !== result.occurrence_id) return undefined;
-    if (c.division !== 'hsld' || String(c.year) !== '26') return undefined;
+    if (c.division !== 'hsld' || !validSeason(c.year)
+      || (result.year !== undefined && String(c.year) !== result.year)) return undefined;
   } else {
     if (c.event !== undefined && cardEvent !== 'policy') return undefined;
     if (typeof c.division === 'string' && LD_DIVISIONS.includes(c.division)) return undefined;
@@ -287,13 +298,17 @@ export const validateCard = (card: unknown, result: Pick<ScopedResult, 'id' | 'e
   if (!Array.isArray(c.body)) return undefined;
   const validated: Record<string, any> = { ...c, event: result.event };
   if (result.event === 'ld') {
-    validated.download_url = ldDownloadUrl(c.download_url);
-    delete validated.side;
+    const url = ldDownloadUrl(c.download_url, c.year);
+    validated.download_url = url;
     delete validated.openSourcePath;
     delete validated.s3_url;
-    delete validated.team;
-    delete validated.school;
-    delete validated.filename;
+    const [, school, team, filename] = url ? decodeURIComponent(url.slice(ldEndpoint.length)).split('/') : [];
+    if (!url || c.school !== school || c.team !== team || c.filename !== filename) {
+      delete validated.side;
+      delete validated.team;
+      delete validated.school;
+      delete validated.filename;
+    } else if (c.side !== 'A' && c.side !== 'N') delete validated.side;
   }
   return validated;
 };

@@ -8,7 +8,7 @@ import { useRouter } from 'next/router';
 import { format } from 'date-fns';
 import Link from 'next/link';
 import {
-  scopeFor, Plan, readPage, all, policy, contract,
+  scopeFor, Plan, readPage, all, policy, contract, schoolFilter, selectedSchools,
 } from '../lib/divisions';
 import StyleSelect from '../components/StyleSelect';
 import {
@@ -39,7 +39,7 @@ const QueryPage = () => {
   const router = useRouter();
   const { query: routerQuery } = router;
   const {
-    search: urlSearch, start_date, end_date, exclude_sides, exclude_years, exclude_schools, cite_match,
+    search: urlSearch, start_date, end_date, exclude_sides, exclude_years, cite_match,
   } = routerQuery;
   const [query, setQuery] = useState('');
   const [citeSearch, setCiteSearch] = useState('');
@@ -61,25 +61,31 @@ const QueryPage = () => {
   const queryScope = !LD_BUILD_ENABLED && routerQuery.event === undefined
     && routerQuery.divisions === undefined ? { ...routerQuery, event: 'policy' } : routerQuery;
   const plan = scopeFor(queryScope, LD_BUILD_ENABLED && serverLd === true);
-  const pending = LD_BUILD_ENABLED && serverLd === undefined && plan.selected.includes('hsld') && !plan.incompatible;
+  const pending = LD_BUILD_ENABLED && serverLd === undefined && plan.selected.includes('hsld');
   const explicitLd = !!routerQuery.event || !!routerQuery.divisions;
-  const blocked = !plan.active.length || (plan.unavailable && explicitLd && !plan.incompatible);
+  const blocked = !plan.active.length || (plan.unavailable && explicitLd);
   const routeKey = JSON.stringify([plan.params, plan.selected, urlSearch, pending, blocked, retry]);
   const [currentRoute, setCurrentRoute] = useState('');
   const isCurrent = currentRoute === routeKey && !pending && !blocked;
-  const excludedSchoolNames = new Set(String(exclude_schools || '').split(','));
+  const selectedNames = selectedSchools(routerQuery, schools.map((school) => school.name));
   const urlSelectedSides = sideOptions.filter((side) => !exclude_sides?.includes(side.name));
   const urlSelectedYears = yearOptions.filter((year) => !exclude_years?.includes(year.name));
-  const urlSelectedSchools = schools.filter((school) => !excludedSchoolNames.has(school.name));
+  const urlSelectedSchools = schools.filter((school) => selectedNames.has(school.name));
   const [dateRange, setDateRange] = useState({
     startDate: new Date(), endDate: new Date(), key: 'selection',
   });
 
+  // Keep the school universe stable while toggling divisions so a selection
+  // cannot silently expand when the user adds a division back.
   useEffect(() => {
-    apiService.getSchools().then(({ colleges }) => {
-      setSchools(colleges.map((name: string, id: number) => ({ name, id })));
-    }).catch(() => setSchools([]));
-  }, []);
+    if (LD_BUILD_ENABLED && serverLd === undefined) return undefined;
+    let active = true;
+    const params = serverLd ? { contract, divisions: all.join(',') } : {};
+    apiService.getSchools(params).then(({ colleges }) => {
+      if (active) setSchools(colleges.map((name: string, id: number) => ({ name, id })));
+    }).catch(() => { if (active) setSchools([]); });
+    return () => { active = false; };
+  }, [serverLd, retry]);
 
   useEffect(() => {
     if (!LD_BUILD_ENABLED) return undefined;
@@ -135,13 +141,12 @@ const QueryPage = () => {
     });
   };
 
-  const resetSchools = () => {
-    if (urlSelectedSchools.length !== schools.length) {
-      updateUrl({}, ['exclude_schools']);
-    } else {
-      updateUrl({ exclude_schools: schools.map((school) => school.name).join(',') });
-    }
+  const onSchoolSelect = (selected: SchoolOption[]) => {
+    const filter = schoolFilter(schools.map((s) => s.name), selected.map((s) => s.name));
+    updateUrl(filter, ['include_schools', 'exclude_schools'].filter((key) => !(key in filter)));
   };
+
+  const resetSchools = () => onSchoolSelect(urlSelectedSchools.length === schools.length ? [] : schools);
 
   const onSearch = async () => {
     if (query.trim()) {
@@ -306,27 +311,12 @@ const QueryPage = () => {
     }
   };
 
-  const onSchoolSelect = (s: SchoolOption[]) => {
-    if (s.length < schools.length) {
-      updateUrl({ exclude_schools: schools.filter((opt) => !s.find((school) => school.name === opt.name)).map((opt) => opt.name).join(',') });
-    } else {
-      updateUrl({}, ['exclude_schools']);
-    }
-  };
-
   const onCiteSearch = (citeSearch: string) => {
     if (citeSearch.length > 0) {
       updateUrl({ cite_match: citeSearch, search: encodeURI(query.trim()) });
     } else {
       updateUrl({}, ['cite_match']);
     }
-  };
-
-  const clearConflicts = () => {
-    const years = String(exclude_years || '').split(',').filter((year) => year && year !== '26');
-    const reset = ['exclude_sides', 'exclude_schools', 'use_personal'];
-    if (!years.length) reset.push('exclude_years');
-    updateUrl({ exclude_years: years.join(',') }, reset);
   };
 
   const available = LD_BUILD_ENABLED && serverLd !== false ? all : policy;
@@ -359,7 +349,6 @@ const QueryPage = () => {
             divisions={checkedValues}
             available={available}
             onDivisionSelect={choose}
-            isLd={plan.selected.length === 1 && plan.selected[0] === 'hsld'}
             selectionRange={dateRange}
             handleSelect={handleSelect}
             resetDate={resetDate}
@@ -375,15 +364,7 @@ const QueryPage = () => {
         </div>
 
         {pending && <p className="event-notice" role="status">Checking LD availability…</p>}
-        {!pending && plan.incompatible && (
-          <p className="event-notice" role="status">
-            {plan.active.length ? 'Showing Policy only.' : 'No matching division.'}
-            {' '}
-            LD covers 2026–27 only. School, side and personal filters apply to Policy.
-            <button type="button" onClick={clearConflicts}>Clear conflicting filters</button>
-          </p>
-        )}
-        {!pending && ((!plan.incompatible && (blocked || plan.unavailable)) || failed) && (
+        {!pending && (blocked || plan.unavailable || failed) && (
           <p className="event-notice" role="alert">
             {!plan.selected.length && 'Invalid division selection.'}
             {plan.unavailable && !failed && (blocked ? 'LD unavailable. No results shown.' : 'LD unavailable. Showing Policy only.')}

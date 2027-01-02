@@ -27,8 +27,8 @@ export const getCard = async (params: Params & { id: string }) => {
   return response.data;
 };
 
-export const getSchools = async () => {
-  const response = await axios.get(`${apiUrl}/schools`);
+export const getSchools = async (params: Params = {}) => {
+  const response = await axios.get(buildApiUrl(apiUrl, '/schools', params));
   return response.data;
 };
 

@@ -87,7 +87,7 @@ const CardDetail = ({
             })}
           </div>
           <div className={styles.download}>
-            <DownloadLink url={event === 'ld' ? ldDownloadUrl(card.download_url) : downloadUrls || card.download_url || card.s3_url} />
+            <DownloadLink url={event === 'ld' ? ldDownloadUrl(card.download_url, card.year) : downloadUrls || card.download_url || card.s3_url} />
           </div>
         </>
       )}
